@@ -1,0 +1,2276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#14213D" />
+  <meta name="description" content="VSE Photo Editor — Non-destructive mobile photo editor with Library, Presets, Undo/Redo, Light, Color, Crop, and full-resolution JPG export." />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>VSE Photo Editor</title>
+
+  <!-- Relative ./ paths ensure assets and manifest resolve cleanly from any subfolder (e.g. GitHub Pages) -->
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" sizes="32x32" href="./icons/favicon-32.png" />
+  <link rel="icon" type="image/png" sizes="64x64" href="./icons/favicon-64.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Splash / Loading Screen: splash-logo.png on #F7F5F0 with subtle #14213D loader -->
+  <div class="app-splash" id="app-splash" role="status" aria-live="polite" aria-label="Loading VSE Photo Editor">
+    <div class="app-splash-content">
+      <img src="./icons/splash-logo.png" alt="VSE Photo Editor" class="app-splash-logo" width="1108" height="520" />
+      <div class="app-splash-loader" aria-hidden="true">
+        <span class="app-splash-loader-bar"></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hidden native file input used in browser/PWA environments -->
+  <input
+    type="file"
+    id="file-input"
+    accept="image/*,.heic,.heif,.avif,.tif,.tiff,.psd,.webp,.jpg,.jpeg,.png,.dng,.cr2,.cr3,.nef,.arw,.raf,.orf,.rw2"
+    multiple
+    hidden
+    aria-hidden="true"
+  />
+
+  <!-- ========================================================================
+       VIEW 1: PHOTO LIBRARY SCREEN
+       ======================================================================== -->
+  <div class="app-shell" id="library-view">
+    <header class="top-bar">
+      <div class="brand" id="library-brand">
+        <img src="./icons/icon-192.png" alt="VSE Photo Editor icon" class="brand-icon" />
+        <div class="brand-text">
+          <span class="brand-title">VSE Photo Editor</span>
+          <span class="brand-meta" id="library-count">Library</span>
+        </div>
+      </div>
+
+      <div class="top-actions" id="library-normal-actions">
+        <button type="button" id="open-editor-btn" class="btn btn-secondary is-hidden" aria-label="Switch to photo editor">
+          <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1.003 1.003 0 0 0 0-1.42l-2.34-2.34a1.003 1.003 0 0 0-1.42 0l-1.83 1.83 3.75 3.75 1.84-1.82z"/>
+          </svg>
+          <span>Editor</span>
+        </button>
+
+        <button type="button" id="library-select-btn" class="btn btn-secondary is-hidden" aria-label="Select multiple photos for batch export">
+          <span>Select</span>
+        </button>
+
+        <button type="button" id="library-import-btn" class="btn btn-primary" aria-label="Import photo from gallery or camera">
+          <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>
+          </svg>
+          <span>Import</span>
+        </button>
+
+        <button type="button" id="library-settings-btn" class="btn btn-icon-only btn-secondary" aria-label="Open settings">
+          <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Library Multi-Select Header Bar -->
+      <div class="library-select-toolbar is-hidden" id="library-select-toolbar">
+        <span class="library-selection-count" id="library-selection-count">0 selected</span>
+        <div class="top-actions">
+          <button type="button" id="library-select-all-btn" class="btn btn-secondary btn-compact" aria-label="Select all photos">
+            Select all
+          </button>
+          <button type="button" id="library-cancel-select-btn" class="btn btn-ghost btn-compact" aria-label="Cancel selection">
+            Cancel
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="library-stage" id="library-stage">
+      <!-- Friendly 30-day Backup Reminder Banner -->
+      <div class="library-backup-reminder is-hidden" id="library-backup-reminder" role="status" aria-live="polite">
+        <div class="backup-reminder-copy">
+          <strong class="backup-reminder-title">Time for a backup</strong>
+          <span class="backup-reminder-text" id="library-backup-reminder-text">It has been over 30 days since your last backup.</span>
+        </div>
+        <div class="backup-reminder-actions">
+          <button type="button" id="library-reminder-backup-btn" class="btn btn-primary btn-compact">Back up</button>
+          <button type="button" id="library-reminder-dismiss-btn" class="btn btn-ghost btn-compact" aria-label="Dismiss backup reminder">Later</button>
+        </div>
+      </div>
+
+      <!-- Albums Section (All Photos + Custom Albums Strip) -->
+      <section class="library-albums-section is-hidden" id="library-albums-section" aria-label="Albums">
+        <div class="albums-header-row">
+          <h2 class="albums-section-title">Albums</h2>
+          <button type="button" id="new-album-btn" class="btn btn-secondary btn-new-album" aria-label="Create new album">
+            <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>
+            </svg>
+            <span>New album</span>
+          </button>
+        </div>
+
+        <div class="albums-strip" id="albums-strip" role="list" aria-label="Album list"></div>
+
+        <!-- Active Album Banner (visible when viewing an individual album) -->
+        <div class="active-album-bar is-hidden" id="active-album-bar">
+          <div class="active-album-left">
+            <button type="button" id="active-album-back-btn" class="btn btn-secondary btn-album-action" aria-label="Back to All Photos">
+              <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/>
+              </svg>
+              <span>All</span>
+            </button>
+            <div class="active-album-titles">
+              <span class="active-album-title" id="active-album-title">Album</span>
+              <span class="active-album-count" id="active-album-count">0 photos</span>
+            </div>
+          </div>
+          <div class="active-album-actions">
+            <button type="button" id="active-album-rename-btn" class="btn btn-secondary btn-album-action" aria-label="Rename album">Rename</button>
+            <button type="button" id="active-album-delete-btn" class="btn btn-secondary btn-album-action btn-album-danger" aria-label="Delete album">Delete</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Search, Sort & Filter Controls -->
+      <section class="library-org-toolbar is-hidden" id="library-org-toolbar" aria-label="Search, sort, and filter photos">
+        <div class="library-search-row">
+          <div class="library-search-box">
+            <svg class="library-search-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>
+            </svg>
+            <input
+              type="search"
+              id="library-search-input"
+              class="library-search-input"
+              placeholder="Search by file name…"
+              aria-label="Search photos by file name"
+              autocomplete="off"
+            />
+            <button
+              type="button"
+              id="library-search-clear-btn"
+              class="library-search-clear-btn is-hidden"
+              aria-label="Clear search text"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>
+              </svg>
+            </button>
+          </div>
+
+          <select id="library-sort-select" class="library-sort-select" aria-label="Sort photos">
+            <option value="date_imported_desc">Imported: Newest</option>
+            <option value="date_imported_asc">Imported: Oldest</option>
+            <option value="date_taken_desc">Taken: Newest</option>
+            <option value="date_taken_asc">Taken: Oldest</option>
+            <option value="name_asc">Name: A–Z</option>
+            <option value="rating_desc">Rating: High</option>
+          </select>
+
+          <button
+            type="button"
+            id="library-filter-toggle-btn"
+            class="btn btn-secondary library-filter-toggle-btn"
+            aria-expanded="false"
+            aria-controls="library-filter-panel"
+            aria-label="Toggle library filters"
+          >
+            <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M10 18h4v-2h-4v2zM3 6v2h18V6H3zm3 7h12v-2H6v2z"/>
+            </svg>
+            <span>Filter</span>
+            <span class="filter-count-dot is-hidden" id="library-filter-badge">0</span>
+          </button>
+        </div>
+
+        <!-- Expandable Filter Controls -->
+        <div class="library-filter-panel is-hidden" id="library-filter-panel">
+          <div class="filter-group">
+            <span class="filter-group-label">Rating</span>
+            <div class="filter-pills-row" role="radiogroup" aria-label="Minimum star rating">
+              <button type="button" class="filter-pill is-active" data-filter-rating="0" role="radio" aria-checked="true">Any</button>
+              <button type="button" class="filter-pill" data-filter-rating="1" role="radio" aria-checked="false">1★+</button>
+              <button type="button" class="filter-pill" data-filter-rating="2" role="radio" aria-checked="false">2★+</button>
+              <button type="button" class="filter-pill" data-filter-rating="3" role="radio" aria-checked="false">3★+</button>
+              <button type="button" class="filter-pill" data-filter-rating="4" role="radio" aria-checked="false">4★+</button>
+              <button type="button" class="filter-pill" data-filter-rating="5" role="radio" aria-checked="false">5★</button>
+            </div>
+          </div>
+
+          <div class="filter-group">
+            <span class="filter-group-label">Flag</span>
+            <div class="filter-pills-row" role="radiogroup" aria-label="Filter by flag">
+              <button type="button" class="filter-pill is-active" data-filter-flag="all" role="radio" aria-checked="true">All</button>
+              <button type="button" class="filter-pill" data-filter-flag="picked" role="radio" aria-checked="false">Picked</button>
+              <button type="button" class="filter-pill" data-filter-flag="rejected" role="radio" aria-checked="false">Rejected</button>
+              <button type="button" class="filter-pill" data-filter-flag="none" role="radio" aria-checked="false">Unflagged</button>
+            </div>
+          </div>
+
+          <div class="filter-group">
+            <span class="filter-group-label">File type</span>
+            <div class="filter-pills-row" role="radiogroup" aria-label="Filter by file format">
+              <button type="button" class="filter-pill is-active" data-filter-type="all" role="radio" aria-checked="true">All</button>
+              <button type="button" class="filter-pill" data-filter-type="jpeg" role="radio" aria-checked="false">JPEG</button>
+              <button type="button" class="filter-pill" data-filter-type="png" role="radio" aria-checked="false">PNG</button>
+              <button type="button" class="filter-pill" data-filter-type="raw" role="radio" aria-checked="false">RAW</button>
+              <button type="button" class="filter-pill" data-filter-type="psd" role="radio" aria-checked="false">PSD</button>
+              <button type="button" class="filter-pill" data-filter-type="tiff" role="radio" aria-checked="false">TIFF</button>
+              <button type="button" class="filter-pill" data-filter-type="webp" role="radio" aria-checked="false">WebP</button>
+              <button type="button" class="filter-pill" data-filter-type="heic" role="radio" aria-checked="false">HEIC/AVIF</button>
+            </div>
+          </div>
+
+          <div class="filter-toggle-row">
+            <span class="filter-group-label">Edited photos only</span>
+            <button
+              type="button"
+              id="filter-edited-toggle"
+              class="mask-toggle-btn"
+              role="switch"
+              aria-checked="false"
+              aria-label="Filter to edited photos only"
+            >
+              Off
+            </button>
+          </div>
+        </div>
+
+        <!-- Active Filter Chips Bar -->
+        <div class="library-active-chips is-hidden" id="library-active-chips" aria-label="Active filters"></div>
+      </section>
+
+      <!-- Empty Library State -->
+      <section class="empty-state" id="library-empty-state" aria-label="Empty library">
+        <div class="empty-emblem" aria-hidden="true">
+          <svg viewBox="0 0 64 64" class="empty-svg">
+            <circle cx="32" cy="32" r="24" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="6 4" opacity="0.5"/>
+            <path d="M22 20h6l2-3h8l2 3h6a4 4 0 0 1 4 4v18a4 4 0 0 1-4 4H22a4 4 0 0 1-4-4V24a4 4 0 0 1 4-4zm10 21a8 8 0 1 0 0-16 8 8 0 0 0 0 16zm0-3.2a4.8 4.8 0 1 1 0-9.6 4.8 4.8 0 0 1 0 9.6z" fill="currentColor"/>
+          </svg>
+        </div>
+        <h1 class="empty-title">Your Photo Library</h1>
+        <p class="empty-subtitle">
+          Import a photo to begin non-destructive editing. Originals and edit history stay saved locally on your device.
+        </p>
+        <button type="button" id="library-empty-import-btn" class="btn btn-hero">
+          <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/>
+          </svg>
+          <span>Import Photo</span>
+        </button>
+        <p class="empty-hint">Supports phone gallery &amp; camera</p>
+      </section>
+
+      <!-- No Matching Search / Filter / Empty Album State -->
+      <section class="library-no-results is-hidden" id="library-no-results-state" aria-live="polite">
+        <p class="library-no-results-title" id="library-no-results-title">No matching photos</p>
+        <p class="library-no-results-subtitle" id="library-no-results-subtitle">Try clearing search or filter options.</p>
+        <button type="button" id="library-no-results-clear-btn" class="btn btn-secondary">Clear filters</button>
+      </section>
+
+      <!-- Responsive Library Thumbnail Grid -->
+      <div class="library-grid is-hidden" id="library-grid" role="list" aria-label="Imported photos"></div>
+    </main>
+
+    <!-- Sticky Batch Action Bar (shown when >= 1 photo is selected) -->
+    <div class="library-batch-bar is-hidden" id="library-batch-bar">
+      <button type="button" id="library-batch-paste-btn" class="btn btn-secondary btn-batch-action" disabled aria-label="Paste edits to selected photos">
+        <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M19 2h-4.18C14.4.84 13.3 0 12 0c-1.3 0-2.4.84-2.82 2H5c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-7 0c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zm7 18H5V4h2v3h10V4h2v16z"/>
+        </svg>
+        <span>Paste edits to selected</span>
+      </button>
+
+      <button type="button" id="library-batch-reset-btn" class="btn btn-secondary btn-batch-action" aria-label="Reset edits for selected photos">
+        <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/>
+        </svg>
+        <span>Reset edits</span>
+      </button>
+
+      <button type="button" id="library-batch-album-btn" class="btn btn-secondary btn-batch-action" aria-label="Add selected photos to album">
+        <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-1 8h-3v3h-2v-3h-3v-2h3V9h2v3h3v2z"/>
+        </svg>
+        <span>Add to album</span>
+      </button>
+
+      <button type="button" id="library-batch-remove-album-btn" class="btn btn-secondary btn-batch-action is-hidden" aria-label="Remove selected photos from this album">
+        <span>Remove</span>
+      </button>
+
+      <button type="button" id="library-batch-export-btn" class="btn btn-primary btn-batch-export" aria-label="Export selected photos">
+        <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/>
+        </svg>
+        <span>Export</span>
+        <span class="batch-export-count-pill" id="library-batch-count">0</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       VIEW 2: PHOTO EDITOR SCREEN
+       ======================================================================== -->
+  <div class="app-shell is-hidden" id="editor-view">
+    <!-- Top Studio Header: Library Back, Undo/Redo, Menu & Export -->
+    <header class="top-bar editor-top-bar">
+      <div class="top-left-group">
+        <button type="button" id="back-library-btn" class="btn btn-secondary btn-library-switch" aria-label="Switch to photo library">
+          <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 8h4V4H4v4zm6 12h4v-4h-4v4zm-6 0h4v-4H4v4zm0-6h4v-4H4v4zm6 0h4v-4h-4v4zm6-10v4h4V4h-4zm-6 4h4V4h-4v4zm6 6h4v-4h-4v4zm0 6h4v-4h-4v4z"/>
+          </svg>
+          <span>Library</span>
+        </button>
+
+        <button type="button" id="undo-btn" class="btn btn-icon-only btn-secondary" disabled aria-label="Undo last edit">
+          <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"/>
+          </svg>
+        </button>
+
+        <button type="button" id="redo-btn" class="btn btn-icon-only btn-secondary" disabled aria-label="Redo edit">
+          <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M18.4 10.6C16.55 8.99 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22L3.9 16c1.05-3.19 4.05-5.5 7.6-5.5 1.95 0 3.73.72 5.12 1.88L13 16h9V7l-3.6 3.6z"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="top-actions">
+        <!-- Editor Menu Trigger (Copy Edits, Paste Edits, Import Photo) -->
+        <div class="menu-anchor">
+          <button type="button" id="editor-menu-btn" class="btn btn-icon-only btn-secondary" aria-haspopup="true" aria-expanded="false" aria-label="Editor options menu">
+            <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"/>
+            </svg>
+          </button>
+
+          <div class="dropdown-menu is-hidden" id="editor-menu" role="menu">
+            <button type="button" class="menu-item" id="menu-copy-edits" role="menuitem">
+              <svg class="menu-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"/>
+              </svg>
+              <span>Copy edits</span>
+            </button>
+            <button type="button" class="menu-item" id="menu-paste-edits" role="menuitem" disabled>
+              <svg class="menu-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M19 2h-4.18C14.4.84 13.3 0 12 0c-1.3 0-2.4.84-2.82 2H5c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-7 0c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zm7 18H5V4h2v3h10V4h2v16z"/>
+              </svg>
+              <span>Paste edits</span>
+            </button>
+            <div class="menu-divider"></div>
+            <button type="button" class="menu-item" id="menu-open-photo" role="menuitem">
+              <svg class="menu-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M19 5v14H5V5h14m0-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-4.86 8.86l-3 3.87L9 13.14 6 17h12l-3.86-5.14z"/>
+              </svg>
+              <span>Import new photo</span>
+            </button>
+            <button type="button" class="menu-item" id="menu-settings" role="menuitem">
+              <svg class="menu-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/>
+              </svg>
+              <span>Settings</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Export full-resolution photo -->
+        <button type="button" id="export-btn" class="btn btn-primary" disabled aria-label="Export edited photo as full-resolution JPG">
+          <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/>
+          </svg>
+          <span>Export</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Darkroom Canvas Stage -->
+    <main class="stage" id="stage">
+      <div class="canvas-wrapper" id="canvas-wrapper">
+        <canvas id="editor-canvas" aria-label="Photo editing canvas"></canvas>
+        <canvas class="zoom-detail-canvas is-hidden" id="zoom-detail-canvas" aria-hidden="true"></canvas>
+
+        <!-- Interactive Crop Overlay (visible only on the Crop tab) -->
+        <div class="crop-overlay is-hidden" id="crop-overlay">
+          <!-- Clipped to photo bounds so outer area darkens without clipping 48px handles -->
+          <div class="crop-shade-clip" aria-hidden="true">
+            <div class="crop-shade-box" id="crop-shade-box"></div>
+          </div>
+          <div class="crop-box" id="crop-box" data-drag-mode="move">
+            <span class="crop-grid-v crop-grid-v1" aria-hidden="true"></span>
+            <span class="crop-grid-v crop-grid-v2" aria-hidden="true"></span>
+            <span class="crop-grid-h crop-grid-h1" aria-hidden="true"></span>
+            <span class="crop-grid-h crop-grid-h2" aria-hidden="true"></span>
+
+            <span class="crop-handle handle-nw" data-drag-mode="nw" aria-label="Resize top-left crop"></span>
+            <span class="crop-handle handle-ne" data-drag-mode="ne" aria-label="Resize top-right crop"></span>
+            <span class="crop-handle handle-sw" data-drag-mode="sw" aria-label="Resize bottom-left crop"></span>
+            <span class="crop-handle handle-se" data-drag-mode="se" aria-label="Resize bottom-right crop"></span>
+            <span class="crop-edge edge-n" data-drag-mode="n" aria-hidden="true"></span>
+            <span class="crop-edge edge-s" data-drag-mode="s" aria-hidden="true"></span>
+            <span class="crop-edge edge-w" data-drag-mode="w" aria-hidden="true"></span>
+            <span class="crop-edge edge-e" data-drag-mode="e" aria-hidden="true"></span>
+          </div>
+        </div>
+
+        <!-- Shadow (blue) & Highlight (red) Clipping Warning Overlay -->
+        <canvas class="clipping-overlay is-hidden" id="clipping-overlay-canvas" aria-hidden="true"></canvas>
+
+        <!-- Interactive Mask Overlay (visible only on the Masks tab) -->
+        <canvas class="mask-overlay is-hidden" id="mask-overlay-canvas" aria-label="Interactive gradient mask overlay"></canvas>
+
+        <!-- Interactive Spot Removal Overlay (visible only on the Spot tab) -->
+        <canvas class="spot-overlay is-hidden" id="spot-overlay-canvas" aria-label="Interactive spot removal overlay"></canvas>
+
+        <!-- White Balance Eyedropper Tap Overlay & Magnifier Loupe -->
+        <div class="wb-picker-overlay is-hidden" id="wb-picker-overlay" aria-label="Tap neutral gray area on photo to set white balance"></div>
+        <canvas class="wb-loupe is-hidden" id="wb-loupe" width="96" height="96" aria-hidden="true"></canvas>
+
+        <div class="compare-badge is-hidden" id="compare-badge">Original</div>
+        <div class="raw-preview-badge is-hidden" id="raw-preview-badge" role="status">Preview only</div>
+      </div>
+
+      <!-- White Balance Eyedropper Instruction & Cancel Bar -->
+      <div class="wb-picker-banner is-hidden" id="wb-picker-banner" role="status" aria-live="polite">
+        <span class="wb-picker-banner-text">Tap a neutral gray area</span>
+        <button type="button" id="wb-picker-cancel-btn" class="btn btn-secondary wb-picker-cancel-btn">Cancel</button>
+      </div>
+
+      <!-- Custom Zoom Control Pill & Popover Panel (10% - 800%, Fit, Fill, 100%, 200%, custom %) -->
+      <div class="stage-zoom-control is-hidden" id="zoom-control-container">
+        <button
+          type="button"
+          id="zoom-indicator-btn"
+          class="stage-zoom-btn"
+          aria-expanded="false"
+          aria-controls="zoom-popover-panel"
+          aria-label="Zoom controls"
+        >
+          <svg class="stage-zoom-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>
+            <path d="M12 10h-2v2H9v-2H7V9h2V7h1v2h2v1z"/>
+          </svg>
+          <span id="zoom-indicator-label">Fit</span>
+        </button>
+
+        <div class="zoom-popover-panel is-hidden" id="zoom-popover-panel" role="dialog" aria-label="Zoom level controls">
+          <div class="zoom-popover-header">
+            <span class="zoom-popover-title">Zoom</span>
+            <span class="zoom-popover-readout" id="zoom-popover-readout">Fit</span>
+          </div>
+
+          <div class="zoom-slider-wrap">
+            <input
+              type="range"
+              id="zoom-slider-input"
+              class="zoom-slider-input"
+              min="10"
+              max="800"
+              step="1"
+              value="100"
+              aria-label="Zoom percentage slider from 10% to 800%"
+            />
+            <div class="zoom-range-labels" aria-hidden="true">
+              <span>10%</span>
+              <span>100%</span>
+              <span>800%</span>
+            </div>
+          </div>
+
+          <form class="zoom-custom-form" id="zoom-custom-form">
+            <label class="zoom-custom-label" for="zoom-percent-input">Custom %</label>
+            <div class="zoom-custom-input-row">
+              <input
+                type="number"
+                id="zoom-percent-input"
+                class="zoom-percent-input"
+                min="5"
+                max="1600"
+                step="1"
+                inputmode="numeric"
+                placeholder="135"
+                aria-label="Enter custom zoom percentage"
+              />
+              <button type="submit" id="zoom-percent-apply-btn" class="btn btn-primary zoom-apply-btn">Set</button>
+            </div>
+          </form>
+
+          <div class="zoom-quick-grid" role="group" aria-label="Quick zoom options">
+            <button type="button" class="zoom-quick-btn" id="zoom-quick-fit" data-zoom-preset="fit">Fit</button>
+            <button type="button" class="zoom-quick-btn" id="zoom-quick-fill" data-zoom-preset="fill">Fill</button>
+            <button type="button" class="zoom-quick-btn" id="zoom-quick-100" data-zoom-preset="100">100%</button>
+            <button type="button" class="zoom-quick-btn" id="zoom-quick-200" data-zoom-preset="200">200%</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Non-blocking RAW half-resolution Web Worker decode progress indicator -->
+      <div class="raw-progress-pill is-hidden" id="raw-progress-pill" role="status" aria-live="polite">
+        <div class="raw-progress-row">
+          <span class="raw-progress-spinner" aria-hidden="true"></span>
+          <span class="raw-progress-text" id="raw-progress-text">Developing RAW…</span>
+        </div>
+        <div class="raw-progress-track" aria-hidden="true">
+          <div class="raw-progress-fill" id="raw-progress-fill"></div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Bottom Lightroom-Style Control Deck & 4 Panel Tabs -->
+    <footer class="control-deck" aria-label="Image adjustments">
+      <div class="deck-header">
+        <button type="button" id="compare-btn" class="btn btn-compare" disabled aria-label="Press and hold to compare with original photo">
+          <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M10 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h5v2h2V1h-2v2zm0 15H5l5-6v6zm9-15h-5v2h5v13l-5-6v9h5c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z"/>
+          </svg>
+          <span>Compare</span>
+        </button>
+
+        <div class="deck-status-group">
+          <span class="dimensions-pill" id="photo-dimensions">0 × 0 px</span>
+          <span class="autosave-pill is-hidden" id="autosave-indicator" role="status" aria-live="polite">
+            <svg class="autosave-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/>
+            </svg>
+            <span>Saved</span>
+          </span>
+        </div>
+
+        <button type="button" id="reset-btn" class="btn btn-ghost" disabled aria-label="Reset all adjustments">
+          <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/>
+          </svg>
+          <span>Reset all</span>
+        </button>
+      </div>
+
+      <!-- Collapsible Live RGB + Luminance Histogram -->
+      <div class="histogram-dock" id="histogram-dock">
+        <button
+          type="button"
+          id="histogram-toggle-btn"
+          class="histogram-header-btn"
+          aria-expanded="true"
+          aria-controls="histogram-body"
+          aria-label="Collapse or expand histogram"
+        >
+          <span class="histogram-header-left">
+            <span class="histogram-label">Histogram</span>
+            <span class="histogram-clip-pills" aria-hidden="true">
+              <span class="histogram-mini-dot histogram-mini-shadow is-hidden" id="hist-mini-shadow-dot" title="Shadows clipped"></span>
+              <span class="histogram-mini-dot histogram-mini-highlight is-hidden" id="hist-mini-highlight-dot" title="Highlights clipped"></span>
+            </span>
+          </span>
+          <svg class="histogram-chevron" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z"/>
+          </svg>
+        </button>
+
+        <div class="histogram-body" id="histogram-body">
+          <div class="histogram-graph-box" id="histogram-graph-box">
+            <canvas id="histogram-canvas" class="histogram-canvas" aria-label="RGB and luminance histogram graph"></canvas>
+
+            <button
+              type="button"
+              id="hist-shadow-clip-btn"
+              class="hist-clip-btn hist-clip-shadow"
+              aria-pressed="false"
+              aria-label="Toggle shadow clipping overlay on photo"
+              title="Shadow clipping warning (tap to show/hide blue clipped shadows)"
+            >
+              <svg class="hist-clip-triangle" viewBox="0 0 16 16" aria-hidden="true">
+                <polygon points="8,2 14,13 2,13" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              id="hist-highlight-clip-btn"
+              class="hist-clip-btn hist-clip-highlight"
+              aria-pressed="false"
+              aria-label="Toggle highlight clipping overlay on photo"
+              title="Highlight clipping warning (tap to show/hide red clipped highlights)"
+            >
+              <svg class="hist-clip-triangle" viewBox="0 0 16 16" aria-hidden="true">
+                <polygon points="8,2 14,13 2,13" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Active Panel Viewport -->
+      <div class="panel-viewport">
+        <!-- LIGHT PANEL -->
+        <section class="tab-panel" id="panel-light" data-panel="light" aria-label="Light adjustments">
+          <div class="light-auto-row">
+            <button
+              type="button"
+              id="auto-tone-btn"
+              class="btn btn-secondary btn-auto-tone"
+              disabled
+              aria-label="Auto adjust Exposure, Contrast, Highlights, Shadows, Whites, Blacks, and Vibrance"
+            >
+              <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M19 9l1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5zM19 15l-1.25 2.75L15 19l2.75 1.25L19 23l1.25-2.75L23 19l-2.75-1.25L19 15z"/>
+              </svg>
+              <span>Auto</span>
+            </button>
+            <span class="light-auto-hint">Balances tone &amp; vibrance</span>
+          </div>
+
+          <div class="sliders-list">
+            <div class="slider-group" data-edit-key="exposure">
+              <div class="slider-header">
+                <label for="slider-exposure" class="slider-label" data-reset-key="exposure">Exposure</label>
+                <output for="slider-exposure" id="value-exposure" class="slider-value" data-reset-key="exposure">0</output>
+              </div>
+              <div class="slider-track-wrap">
+                <span class="zero-tick" aria-hidden="true"></span>
+                <input type="range" id="slider-exposure" class="slider-input" data-edit-key="exposure" min="-100" max="100" step="1" value="0" />
+              </div>
+            </div>
+
+            <div class="slider-group" data-edit-key="brightness">
+              <div class="slider-header">
+                <label for="slider-brightness" class="slider-label" data-reset-key="brightness">Brightness</label>
+                <output for="slider-brightness" id="value-brightness" class="slider-value" data-reset-key="brightness">0</output>
+              </div>
+              <div class="slider-track-wrap">
+                <span class="zero-tick" aria-hidden="true"></span>
+                <input type="range" id="slider-brightness" class="slider-input" data-edit-key="brightness" min="-100" max="100" step="1" value="0" />
+              </div>
+            </div>
+
+            <div class="slider-group" data-edit-key="contrast">
+              <div class="slider-header">
+                <label for="slider-contrast" class="slider-label" data-reset-key="contrast">Contrast</label>
+                <output for="slider-contrast" id="value-contrast" class="slider-value" data-reset-key="contrast">0</output>
+              </div>
+              <div class="slider-track-wrap">
+                <span class="zero-tick" aria-hidden="true"></span>
+                <input type="range" id="slider-contrast" class="slider-input" data-edit-key="contrast" min="-100" max="100" step="1" value="0" />
+              </div>
+            </div>
+
+            <div class="slider-group" data-edit-key="highlights">
+              <div class="slider-header">
+                <label for="slider-highlights" class="slider-label" data-reset-key="highlights">Highlights</label>
+                <output for="slider-highlights" id="value-highlights" class="slider-value" data-reset-key="highlights">0</output>
+              </div>
+              <div class="slider-track-wrap">
+                <span class="zero-tick" aria-hidden="true"></span>
+                <input type="range" id="slider-highlights" class="slider-input" data-edit-key="highlights" min="-100" max="100" step="1" value="0" />
+              </div>
+            </div>
+
+            <div class="slider-group" data-edit-key="shadows">
+              <div class="slider-header">
+                <label for="slider-shadows" class="slider-label" data-reset-key="shadows">Shadows</label>
+                <output for="slider-shadows" id="value-shadows" class="slider-value" data-reset-key="shadows">0</output>
+              </div>
+              <div class="slider-track-wrap">
+                <span class="zero-tick" aria-hidden="true"></span>
+                <input type="range" id="slider-shadows" class="slider-input" data-edit-key="shadows" min="-100" max="100" step="1" value="0" />
+              </div>
+            </div>
+
+            <div class="slider-group" data-edit-key="whites">
+              <div class="slider-header">
+                <label for="slider-whites" class="slider-label" data-reset-key="whites">Whites</label>
+                <output for="slider-whites" id="value-whites" class="slider-value" data-reset-key="whites">0</output>
+              </div>
+              <div class="slider-track-wrap">
+                <span class="zero-tick" aria-hidden="true"></span>
+                <input type="range" id="slider-whites" class="slider-input" data-edit-key="whites" min="-100" max="100" step="1" value="0" />
+              </div>
+            </div>
+
+            <div class="slider-group" data-edit-key="blacks">
+              <div class="slider-header">
+                <label for="slider-blacks" class="slider-label" data-reset-key="blacks">Blacks</label>
+                <output for="slider-blacks" id="value-blacks" class="slider-value" data-reset-key="blacks">0</output>
+              </div>
+              <div class="slider-track-wrap">
+                <span class="zero-tick" aria-hidden="true"></span>
+                <input type="range" id="slider-blacks" class="slider-input" data-edit-key="blacks" min="-100" max="100" step="1" value="0" />
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- COLOR PANEL -->
+        <section class="tab-panel is-hidden" id="panel-color" data-panel="color" aria-label="Color adjustments">
+          <!-- White Balance Preset Dropdown & Eyedropper Picker -->
+          <div class="wb-controls-bar">
+            <div class="wb-select-group">
+              <label for="wb-preset-select" class="wb-select-label">WB</label>
+              <select id="wb-preset-select" class="wb-select" aria-label="White balance preset" disabled>
+                <option value="as_shot">As Shot</option>
+                <option value="auto">Auto</option>
+                <option value="daylight">Daylight</option>
+                <option value="cloudy">Cloudy</option>
+                <option value="shade">Shade</option>
+                <option value="tungsten">Tungsten</option>
+                <option value="fluorescent">Fluorescent</option>
+                <option value="flash">Flash</option>
+                <option value="custom">Custom</option>
+              </select>
+            </div>
+            <button
+              type="button"
+              id="wb-eyedropper-btn"
+              class="btn btn-secondary wb-eyedropper-btn"
+              aria-pressed="false"
+              aria-label="Pick white balance from photo"
+              disabled
+            >
+              <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M20.71 5.63l-2.34-2.34a.996.996 0 0 0-1.41 0l-3.12 3.12-1.93-1.91-1.41 1.41 1.42 1.42L3 16.25V21h4.75l8.92-8.92 1.42 1.42 1.41-1.41-1.92-1.92 3.12-3.12c.4-.4.4-1.03.01-1.42zM6.92 19L5 17.08l8.06-8.06 1.92 1.92L6.92 19z"/>
+              </svg>
+              <span id="wb-eyedropper-label">Eyedropper</span>
+            </button>
+          </div>
+
+          <div class="sliders-list">
+            <div class="slider-group" data-edit-key="temperature">
+              <div class="slider-header">
+                <label for="slider-temperature" class="slider-label" data-reset-key="temperature">Temperature</label>
+                <output for="slider-temperature" id="value-temperature" class="slider-value" data-reset-key="temperature">0</output>
+              </div>
+              <div class="slider-track-wrap">
+                <span class="zero-tick" aria-hidden="true"></span>
+                <input type="range" id="slider-temperature" class="slider-input slider-temp" data-edit-key="temperature" min="-100" max="100" step="1" value="0" />
+              </div>
+            </div>
+
+            <div class="slider-group" data-edit-key="tint">
+              <div class="slider-header">
+                <label for="slider-tint" class="slider-label" data-reset-key="tint">Tint</label>
+                <output for="slider-tint" id="value-tint" class="slider-value" data-reset-key="tint">0</output>
+              </div>
+              <div class="slider-track-wrap">
+                <span class="zero-tick" aria-hidden="true"></span>
+                <input type="range" id="slider-tint" class="slider-input slider-tint" data-edit-key="tint" min="-100" max="100" step="1" value="0" />
+              </div>
+            </div>
+
+            <div class="slider-group" data-edit-key="vibrance">
+              <div class="slider-header">
+                <label for="slider-vibrance" class="slider-label" data-reset-key="vibrance">Vibrance</label>
+                <output for="slider-vibrance" id="value-vibrance" class="slider-value" data-reset-key="vibrance">0</output>
+              </div>
+              <div class="slider-track-wrap">
+                <span class="zero-tick" aria-hidden="true"></span>
+                <input type="range" id="slider-vibrance" class="slider-input" data-edit-key="vibrance" min="-100" max="100" step="1" value="0" />
+              </div>
+            </div>
+
+            <div class="slider-group" data-edit-key="saturation">
+              <div class="slider-header">
+                <label for="slider-saturation" class="slider-label" data-reset-key="saturation">Saturation</label>
+                <output for="slider-saturation" id="value-saturation" class="slider-value" data-reset-key="saturation">0</output>
+              </div>
+              <div class="slider-track-wrap">
+                <span class="zero-tick" aria-hidden="true"></span>
+                <input type="range" id="slider-saturation" class="slider-input" data-edit-key="saturation" min="-100" max="100" step="1" value="0" />
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- DETAIL PANEL (Presence, Sharpening & Noise Reduction) -->
+        <section class="tab-panel is-hidden" id="panel-detail" data-panel="detail" aria-label="Detail adjustments">
+          <div class="detail-controls">
+            <div class="detail-section-header">
+              <span class="detail-section-title">Presence</span>
+              <span class="detail-section-hint">Double-tap slider label to reset</span>
+            </div>
+
+            <div class="sliders-list">
+              <div class="slider-group" data-edit-key="texture">
+                <div class="slider-header">
+                  <label for="slider-texture" class="slider-label" data-reset-key="texture">Texture</label>
+                  <output for="slider-texture" id="value-texture" class="slider-value" data-reset-key="texture">0</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <span class="zero-tick" aria-hidden="true"></span>
+                  <input type="range" id="slider-texture" class="slider-input" data-edit-key="texture" min="-100" max="100" step="1" value="0" />
+                </div>
+              </div>
+
+              <div class="slider-group" data-edit-key="clarity">
+                <div class="slider-header">
+                  <label for="slider-clarity" class="slider-label" data-reset-key="clarity">Clarity</label>
+                  <output for="slider-clarity" id="value-clarity" class="slider-value" data-reset-key="clarity">0</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <span class="zero-tick" aria-hidden="true"></span>
+                  <input type="range" id="slider-clarity" class="slider-input" data-edit-key="clarity" min="-100" max="100" step="1" value="0" />
+                </div>
+              </div>
+
+              <div class="slider-group" data-edit-key="dehaze">
+                <div class="slider-header">
+                  <label for="slider-dehaze" class="slider-label" data-reset-key="dehaze">Dehaze</label>
+                  <output for="slider-dehaze" id="value-dehaze" class="slider-value" data-reset-key="dehaze">0</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <span class="zero-tick" aria-hidden="true"></span>
+                  <input type="range" id="slider-dehaze" class="slider-input" data-edit-key="dehaze" min="-100" max="100" step="1" value="0" />
+                </div>
+              </div>
+            </div>
+
+            <div class="detail-section-header">
+              <span class="detail-section-title">Sharpening</span>
+            </div>
+
+            <div class="sliders-list">
+              <div class="slider-group" data-edit-key="sharpenAmount">
+                <div class="slider-header">
+                  <label for="slider-sharpenAmount" class="slider-label" data-reset-key="sharpenAmount">Amount</label>
+                  <output for="slider-sharpenAmount" id="value-sharpenAmount" class="slider-value" data-reset-key="sharpenAmount">0</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <input type="range" id="slider-sharpenAmount" class="slider-input" data-edit-key="sharpenAmount" min="0" max="150" step="1" value="0" />
+                </div>
+              </div>
+
+              <div class="slider-group" data-edit-key="sharpenRadius">
+                <div class="slider-header">
+                  <label for="slider-sharpenRadius" class="slider-label" data-reset-key="sharpenRadius">Radius</label>
+                  <output for="slider-sharpenRadius" id="value-sharpenRadius" class="slider-value" data-reset-key="sharpenRadius">1.0</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <input type="range" id="slider-sharpenRadius" class="slider-input" data-edit-key="sharpenRadius" min="0.5" max="3.0" step="0.1" value="1.0" />
+                </div>
+              </div>
+
+              <div class="slider-group" data-edit-key="sharpenDetail">
+                <div class="slider-header">
+                  <label for="slider-sharpenDetail" class="slider-label" data-reset-key="sharpenDetail">Detail</label>
+                  <output for="slider-sharpenDetail" id="value-sharpenDetail" class="slider-value" data-reset-key="sharpenDetail">25</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <input type="range" id="slider-sharpenDetail" class="slider-input" data-edit-key="sharpenDetail" min="0" max="100" step="1" value="25" />
+                </div>
+              </div>
+
+              <div class="slider-group" data-edit-key="sharpenMasking">
+                <div class="slider-header">
+                  <label for="slider-sharpenMasking" class="slider-label" data-reset-key="sharpenMasking">Masking</label>
+                  <output for="slider-sharpenMasking" id="value-sharpenMasking" class="slider-value" data-reset-key="sharpenMasking">0</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <input type="range" id="slider-sharpenMasking" class="slider-input" data-edit-key="sharpenMasking" min="0" max="100" step="1" value="0" />
+                </div>
+              </div>
+            </div>
+
+            <div class="detail-section-header">
+              <span class="detail-section-title">Noise Reduction</span>
+            </div>
+
+            <div class="sliders-list">
+              <div class="slider-group" data-edit-key="nrLuminance">
+                <div class="slider-header">
+                  <label for="slider-nrLuminance" class="slider-label" data-reset-key="nrLuminance">Luminance</label>
+                  <output for="slider-nrLuminance" id="value-nrLuminance" class="slider-value" data-reset-key="nrLuminance">0</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <input type="range" id="slider-nrLuminance" class="slider-input" data-edit-key="nrLuminance" min="0" max="100" step="1" value="0" />
+                </div>
+              </div>
+
+              <div class="slider-group" data-edit-key="nrColor">
+                <div class="slider-header">
+                  <label for="slider-nrColor" class="slider-label" data-reset-key="nrColor">Color</label>
+                  <output for="slider-nrColor" id="value-nrColor" class="slider-value" data-reset-key="nrColor">0</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <input type="range" id="slider-nrColor" class="slider-input" data-edit-key="nrColor" min="0" max="100" step="1" value="0" />
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- EFFECTS PANEL (Vignette & Film Grain) -->
+        <section class="tab-panel is-hidden" id="panel-effects" data-panel="effects" aria-label="Vignette and grain effects">
+          <div class="detail-controls">
+            <div class="detail-section-header">
+              <span class="detail-section-title">Vignette</span>
+              <span class="detail-section-hint">Double-tap slider label to reset</span>
+            </div>
+
+            <div class="sliders-list">
+              <div class="slider-group" data-edit-key="vignetteAmount">
+                <div class="slider-header">
+                  <label for="slider-vignetteAmount" class="slider-label" data-reset-key="vignetteAmount">Amount</label>
+                  <output for="slider-vignetteAmount" id="value-vignetteAmount" class="slider-value" data-reset-key="vignetteAmount">0</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <span class="zero-tick" aria-hidden="true"></span>
+                  <input type="range" id="slider-vignetteAmount" class="slider-input" data-edit-key="vignetteAmount" min="-100" max="100" step="1" value="0" />
+                </div>
+              </div>
+
+              <div class="slider-group" data-edit-key="vignetteMidpoint">
+                <div class="slider-header">
+                  <label for="slider-vignetteMidpoint" class="slider-label" data-reset-key="vignetteMidpoint">Midpoint</label>
+                  <output for="slider-vignetteMidpoint" id="value-vignetteMidpoint" class="slider-value" data-reset-key="vignetteMidpoint">50</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <input type="range" id="slider-vignetteMidpoint" class="slider-input" data-edit-key="vignetteMidpoint" min="0" max="100" step="1" value="50" />
+                </div>
+              </div>
+
+              <div class="slider-group" data-edit-key="vignetteRoundness">
+                <div class="slider-header">
+                  <label for="slider-vignetteRoundness" class="slider-label" data-reset-key="vignetteRoundness">Roundness</label>
+                  <output for="slider-vignetteRoundness" id="value-vignetteRoundness" class="slider-value" data-reset-key="vignetteRoundness">0</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <span class="zero-tick" aria-hidden="true"></span>
+                  <input type="range" id="slider-vignetteRoundness" class="slider-input" data-edit-key="vignetteRoundness" min="-100" max="100" step="1" value="0" />
+                </div>
+              </div>
+
+              <div class="slider-group" data-edit-key="vignetteFeather">
+                <div class="slider-header">
+                  <label for="slider-vignetteFeather" class="slider-label" data-reset-key="vignetteFeather">Feather</label>
+                  <output for="slider-vignetteFeather" id="value-vignetteFeather" class="slider-value" data-reset-key="vignetteFeather">50</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <input type="range" id="slider-vignetteFeather" class="slider-input" data-edit-key="vignetteFeather" min="0" max="100" step="1" value="50" />
+                </div>
+              </div>
+            </div>
+
+            <div class="detail-section-header">
+              <span class="detail-section-title">Grain</span>
+            </div>
+
+            <div class="sliders-list">
+              <div class="slider-group" data-edit-key="grainAmount">
+                <div class="slider-header">
+                  <label for="slider-grainAmount" class="slider-label" data-reset-key="grainAmount">Amount</label>
+                  <output for="slider-grainAmount" id="value-grainAmount" class="slider-value" data-reset-key="grainAmount">0</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <input type="range" id="slider-grainAmount" class="slider-input" data-edit-key="grainAmount" min="0" max="100" step="1" value="0" />
+                </div>
+              </div>
+
+              <div class="slider-group" data-edit-key="grainSize">
+                <div class="slider-header">
+                  <label for="slider-grainSize" class="slider-label" data-reset-key="grainSize">Size</label>
+                  <output for="slider-grainSize" id="value-grainSize" class="slider-value" data-reset-key="grainSize">25</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <input type="range" id="slider-grainSize" class="slider-input" data-edit-key="grainSize" min="0" max="100" step="1" value="25" />
+                </div>
+              </div>
+
+              <div class="slider-group" data-edit-key="grainRoughness">
+                <div class="slider-header">
+                  <label for="slider-grainRoughness" class="slider-label" data-reset-key="grainRoughness">Roughness</label>
+                  <output for="slider-grainRoughness" id="value-grainRoughness" class="slider-value" data-reset-key="grainRoughness">50</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <input type="range" id="slider-grainRoughness" class="slider-input" data-edit-key="grainRoughness" min="0" max="100" step="1" value="50" />
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- COLOR GRADING PANEL (Shadows, Midtones, Highlights, Global + Blending & Balance) -->
+        <section class="tab-panel is-hidden" id="panel-grading" data-panel="grading" aria-label="Color grading wheels">
+          <div class="grading-controls">
+            <div class="detail-section-header">
+              <span class="detail-section-title">Color Wheels</span>
+              <span class="detail-section-hint">Drag dot for hue &amp; sat</span>
+            </div>
+
+            <div class="grading-wheels-grid">
+              <!-- Shadows Wheel -->
+              <div class="grading-wheel-card" data-grading-zone="shadows">
+                <div class="grading-card-header">
+                  <div class="grading-card-titles">
+                    <span class="grading-zone-title">Shadows</span>
+                    <span class="grading-zone-readout" id="grading-readout-shadows">0° · 0%</span>
+                  </div>
+                  <button type="button" class="btn-wheel-reset" id="grading-reset-shadows" data-grading-reset-wheel="shadows" aria-label="Reset Shadows color wheel">
+                    Reset
+                  </button>
+                </div>
+                <div class="grading-wheel-wrap">
+                  <canvas class="grading-wheel-canvas" id="grading-wheel-shadows" data-grading-wheel="shadows" aria-label="Shadows color wheel"></canvas>
+                </div>
+                <div class="slider-group grading-lum-group">
+                  <div class="slider-header">
+                    <label for="slider-grading-shadows-lum" class="slider-label" data-grading-reset="shadows:lum">Luminance</label>
+                    <output for="slider-grading-shadows-lum" id="value-grading-shadows-lum" class="slider-value" data-grading-reset="shadows:lum">0</output>
+                  </div>
+                  <div class="slider-track-wrap">
+                    <span class="zero-tick" aria-hidden="true"></span>
+                    <input type="range" id="slider-grading-shadows-lum" class="slider-input grading-lum-slider" data-grading-zone="shadows" min="-100" max="100" step="1" value="0" />
+                  </div>
+                </div>
+              </div>
+
+              <!-- Midtones Wheel -->
+              <div class="grading-wheel-card" data-grading-zone="midtones">
+                <div class="grading-card-header">
+                  <div class="grading-card-titles">
+                    <span class="grading-zone-title">Midtones</span>
+                    <span class="grading-zone-readout" id="grading-readout-midtones">0° · 0%</span>
+                  </div>
+                  <button type="button" class="btn-wheel-reset" id="grading-reset-midtones" data-grading-reset-wheel="midtones" aria-label="Reset Midtones color wheel">
+                    Reset
+                  </button>
+                </div>
+                <div class="grading-wheel-wrap">
+                  <canvas class="grading-wheel-canvas" id="grading-wheel-midtones" data-grading-wheel="midtones" aria-label="Midtones color wheel"></canvas>
+                </div>
+                <div class="slider-group grading-lum-group">
+                  <div class="slider-header">
+                    <label for="slider-grading-midtones-lum" class="slider-label" data-grading-reset="midtones:lum">Luminance</label>
+                    <output for="slider-grading-midtones-lum" id="value-grading-midtones-lum" class="slider-value" data-grading-reset="midtones:lum">0</output>
+                  </div>
+                  <div class="slider-track-wrap">
+                    <span class="zero-tick" aria-hidden="true"></span>
+                    <input type="range" id="slider-grading-midtones-lum" class="slider-input grading-lum-slider" data-grading-zone="midtones" min="-100" max="100" step="1" value="0" />
+                  </div>
+                </div>
+              </div>
+
+              <!-- Highlights Wheel -->
+              <div class="grading-wheel-card" data-grading-zone="highlights">
+                <div class="grading-card-header">
+                  <div class="grading-card-titles">
+                    <span class="grading-zone-title">Highlights</span>
+                    <span class="grading-zone-readout" id="grading-readout-highlights">0° · 0%</span>
+                  </div>
+                  <button type="button" class="btn-wheel-reset" id="grading-reset-highlights" data-grading-reset-wheel="highlights" aria-label="Reset Highlights color wheel">
+                    Reset
+                  </button>
+                </div>
+                <div class="grading-wheel-wrap">
+                  <canvas class="grading-wheel-canvas" id="grading-wheel-highlights" data-grading-wheel="highlights" aria-label="Highlights color wheel"></canvas>
+                </div>
+                <div class="slider-group grading-lum-group">
+                  <div class="slider-header">
+                    <label for="slider-grading-highlights-lum" class="slider-label" data-grading-reset="highlights:lum">Luminance</label>
+                    <output for="slider-grading-highlights-lum" id="value-grading-highlights-lum" class="slider-value" data-grading-reset="highlights:lum">0</output>
+                  </div>
+                  <div class="slider-track-wrap">
+                    <span class="zero-tick" aria-hidden="true"></span>
+                    <input type="range" id="slider-grading-highlights-lum" class="slider-input grading-lum-slider" data-grading-zone="highlights" min="-100" max="100" step="1" value="0" />
+                  </div>
+                </div>
+              </div>
+
+              <!-- Global Wheel -->
+              <div class="grading-wheel-card" data-grading-zone="global">
+                <div class="grading-card-header">
+                  <div class="grading-card-titles">
+                    <span class="grading-zone-title">Global</span>
+                    <span class="grading-zone-readout" id="grading-readout-global">0° · 0%</span>
+                  </div>
+                  <button type="button" class="btn-wheel-reset" id="grading-reset-global" data-grading-reset-wheel="global" aria-label="Reset Global color wheel">
+                    Reset
+                  </button>
+                </div>
+                <div class="grading-wheel-wrap">
+                  <canvas class="grading-wheel-canvas" id="grading-wheel-global" data-grading-wheel="global" aria-label="Global color wheel"></canvas>
+                </div>
+                <div class="slider-group grading-lum-group">
+                  <div class="slider-header">
+                    <label for="slider-grading-global-lum" class="slider-label" data-grading-reset="global:lum">Luminance</label>
+                    <output for="slider-grading-global-lum" id="value-grading-global-lum" class="slider-value" data-grading-reset="global:lum">0</output>
+                  </div>
+                  <div class="slider-track-wrap">
+                    <span class="zero-tick" aria-hidden="true"></span>
+                    <input type="range" id="slider-grading-global-lum" class="slider-input grading-lum-slider" data-grading-zone="global" min="-100" max="100" step="1" value="0" />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="detail-section-header">
+              <span class="detail-section-title">Range Controls</span>
+              <span class="detail-section-hint">Double-tap slider label to reset</span>
+            </div>
+
+            <div class="sliders-list">
+              <div class="slider-group" data-grading-prop="blending">
+                <div class="slider-header">
+                  <label for="slider-grading-blending" class="slider-label" data-grading-reset="blending">Blending</label>
+                  <output for="slider-grading-blending" id="value-grading-blending" class="slider-value" data-grading-reset="blending">50</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <input type="range" id="slider-grading-blending" class="slider-input grading-global-slider" data-grading-prop="blending" min="0" max="100" step="1" value="50" />
+                </div>
+              </div>
+
+              <div class="slider-group" data-grading-prop="balance">
+                <div class="slider-header">
+                  <label for="slider-grading-balance" class="slider-label" data-grading-reset="balance">Balance</label>
+                  <output for="slider-grading-balance" id="value-grading-balance" class="slider-value" data-grading-reset="balance">0</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <span class="zero-tick" aria-hidden="true"></span>
+                  <input type="range" id="slider-grading-balance" class="slider-input grading-global-slider" data-grading-prop="balance" min="-100" max="100" step="1" value="0" />
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- HSL PANEL -->
+        <section class="tab-panel is-hidden" id="panel-hsl" data-panel="hsl" aria-label="HSL color mixer adjustments">
+          <div class="hsl-controls">
+            <div class="hsl-header-row">
+              <span class="hsl-selected-label" id="hsl-selected-label">Red</span>
+              <span class="hsl-hint">Double-tap slider label to reset</span>
+            </div>
+
+            <div class="hsl-swatches-row" role="radiogroup" aria-label="Select HSL color channel">
+              <button type="button" class="hsl-swatch-btn is-active" data-hsl-color="red" role="radio" aria-checked="true" aria-label="Red">
+                <span class="hsl-swatch-circle hsl-swatch-red" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="hsl-swatch-btn" data-hsl-color="orange" role="radio" aria-checked="false" aria-label="Orange">
+                <span class="hsl-swatch-circle hsl-swatch-orange" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="hsl-swatch-btn" data-hsl-color="yellow" role="radio" aria-checked="false" aria-label="Yellow">
+                <span class="hsl-swatch-circle hsl-swatch-yellow" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="hsl-swatch-btn" data-hsl-color="green" role="radio" aria-checked="false" aria-label="Green">
+                <span class="hsl-swatch-circle hsl-swatch-green" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="hsl-swatch-btn" data-hsl-color="aqua" role="radio" aria-checked="false" aria-label="Aqua">
+                <span class="hsl-swatch-circle hsl-swatch-aqua" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="hsl-swatch-btn" data-hsl-color="blue" role="radio" aria-checked="false" aria-label="Blue">
+                <span class="hsl-swatch-circle hsl-swatch-blue" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="hsl-swatch-btn" data-hsl-color="purple" role="radio" aria-checked="false" aria-label="Purple">
+                <span class="hsl-swatch-circle hsl-swatch-purple" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="hsl-swatch-btn" data-hsl-color="magenta" role="radio" aria-checked="false" aria-label="Magenta">
+                <span class="hsl-swatch-circle hsl-swatch-magenta" aria-hidden="true"></span>
+              </button>
+            </div>
+
+            <div class="sliders-list hsl-sliders-list">
+              <div class="slider-group" data-hsl-prop="hue">
+                <div class="slider-header">
+                  <label for="slider-hsl-hue" class="slider-label" data-hsl-reset="hue">Hue</label>
+                  <output for="slider-hsl-hue" id="value-hsl-hue" class="slider-value" data-hsl-reset="hue">0</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <span class="zero-tick" aria-hidden="true"></span>
+                  <input type="range" id="slider-hsl-hue" class="slider-input hsl-slider-input" data-hsl-prop="hue" min="-100" max="100" step="1" value="0" />
+                </div>
+              </div>
+
+              <div class="slider-group" data-hsl-prop="sat">
+                <div class="slider-header">
+                  <label for="slider-hsl-sat" class="slider-label" data-hsl-reset="sat">Saturation</label>
+                  <output for="slider-hsl-sat" id="value-hsl-sat" class="slider-value" data-hsl-reset="sat">0</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <span class="zero-tick" aria-hidden="true"></span>
+                  <input type="range" id="slider-hsl-sat" class="slider-input hsl-slider-input" data-hsl-prop="sat" min="-100" max="100" step="1" value="0" />
+                </div>
+              </div>
+
+              <div class="slider-group" data-hsl-prop="lum">
+                <div class="slider-header">
+                  <label for="slider-hsl-lum" class="slider-label" data-hsl-reset="lum">Luminance</label>
+                  <output for="slider-hsl-lum" id="value-hsl-lum" class="slider-value" data-hsl-reset="lum">0</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <span class="zero-tick" aria-hidden="true"></span>
+                  <input type="range" id="slider-hsl-lum" class="slider-input hsl-slider-input" data-hsl-prop="lum" min="-100" max="100" step="1" value="0" />
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TONE CURVE PANEL -->
+        <section class="tab-panel is-hidden" id="panel-curve" data-panel="curve" aria-label="Tone curve adjustments">
+          <div class="curve-controls">
+            <div class="curve-header-row">
+              <div class="curve-channels" role="radiogroup" aria-label="Select tone curve channel">
+                <button type="button" class="curve-channel-btn is-active" data-curve-channel="rgb" role="radio" aria-checked="true">RGB</button>
+                <button type="button" class="curve-channel-btn" data-curve-channel="red" role="radio" aria-checked="false">Red</button>
+                <button type="button" class="curve-channel-btn" data-curve-channel="green" role="radio" aria-checked="false">Green</button>
+                <button type="button" class="curve-channel-btn" data-curve-channel="blue" role="radio" aria-checked="false">Blue</button>
+              </div>
+
+              <button type="button" id="reset-curve-btn" class="btn btn-secondary btn-reset-curve" disabled aria-label="Reset current channel curve">
+                Reset curve
+              </button>
+            </div>
+
+            <div class="curve-graph-wrap" id="curve-graph-wrap">
+              <canvas id="curve-canvas" class="curve-canvas" aria-label="Tone curve graph. Tap line to add a point, drag to bend, drag off graph or double-tap point to remove."></canvas>
+            </div>
+
+            <span class="curve-hint">Tap line to add • Drag off or double-tap point to remove</span>
+          </div>
+        </section>
+
+        <!-- MASKS PANEL -->
+        <section class="tab-panel is-hidden" id="panel-masks" data-panel="masks" aria-label="Gradient masks">
+          <div class="masks-controls">
+            <div class="masks-top-row">
+              <div class="masks-add-group" role="group" aria-label="Add gradient mask">
+                <button type="button" id="add-linear-mask-btn" class="btn btn-secondary btn-mask-action" disabled aria-label="Add linear gradient mask">
+                  <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M4 20L20 4M6 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0zm16-12a2 2 0 1 1-4 0 2 2 0 0 1 4 0z" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/>
+                  </svg>
+                  <span>Linear</span>
+                </button>
+                <button type="button" id="add-radial-mask-btn" class="btn btn-secondary btn-mask-action" disabled aria-label="Add radial gradient mask">
+                  <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <ellipse cx="12" cy="12" rx="8" ry="6" stroke="currentColor" stroke-width="2" fill="none"/>
+                    <circle cx="12" cy="12" r="2" fill="currentColor"/>
+                  </svg>
+                  <span>Radial</span>
+                </button>
+                <button type="button" id="add-brush-mask-btn" class="btn btn-secondary btn-mask-action" disabled aria-label="Add brush mask">
+                  <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M7 14c-1.66 0-3 1.34-3 3 0 1.31-1.16 2-2 2 .92 1.22 2.49 2 4 2 2.21 0 4-1.79 4-4 0-1.66-1.34-3-3-3zm13.71-9.37l-1.34-1.34a.996.996 0 0 0-1.41 0L9 12.25 11.75 15l8.96-8.96a.996.996 0 0 0 0-1.41z"/>
+                  </svg>
+                  <span>Brush</span>
+                </button>
+              </div>
+
+              <button type="button" id="show-mask-toggle-btn" class="btn btn-secondary btn-mask-toggle" disabled aria-pressed="false" aria-label="Show selected mask as red overlay">
+                <span class="mask-overlay-dot" aria-hidden="true"></span>
+                <span>Show mask</span>
+              </button>
+            </div>
+
+            <div class="masks-chips-row is-hidden" id="masks-list" role="list" aria-label="Active gradient masks"></div>
+            <p class="masks-empty-hint" id="masks-empty-hint">Tap Linear, Radial, or Brush to add a local mask (up to 5).</p>
+
+            <div class="masks-editor-body is-hidden" id="masks-editor-body">
+              <div class="mask-radial-row is-hidden" id="mask-radial-row">
+                <button type="button" id="mask-invert-btn" class="btn btn-secondary btn-mask-invert" aria-pressed="false" aria-label="Invert radial mask">
+                  Invert
+                </button>
+
+                <div class="slider-group mask-feather-group" data-mask-prop="feather">
+                  <div class="slider-header">
+                    <label for="slider-mask-feather" class="slider-label" data-mask-reset="feather">Feather</label>
+                    <output for="slider-mask-feather" id="value-mask-feather" class="slider-value" data-mask-reset="feather">50</output>
+                  </div>
+                  <div class="slider-track-wrap">
+                    <input type="range" id="slider-mask-feather" class="slider-input mask-slider-input" data-mask-prop="feather" min="0" max="100" step="1" value="50" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="mask-brush-controls is-hidden" id="mask-brush-controls">
+                <div class="mask-brush-header-row">
+                  <button type="button" id="mask-erase-btn" class="btn btn-secondary btn-mask-erase" aria-pressed="false" aria-label="Toggle brush erase mode">
+                    <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M16.24 3.56l4.95 4.94c.78.79.78 2.05 0 2.84L12 20.53a4.008 4.008 0 0 1-5.66 0L2.81 17c-.78-.79-.78-2.05 0-2.84l10.6-10.6c.79-.78 2.05-.78 2.83 0zM4.22 15.58l3.54 3.53c.78.79 2.04.79 2.83 0l3.53-3.53-4.95-4.95-4.95 4.95z"/>
+                    </svg>
+                    <span>Erase</span>
+                  </button>
+                  <span class="mask-brush-hint" id="mask-brush-hint">Paint on the photo with your finger</span>
+                </div>
+
+                <div class="sliders-list mask-brush-sliders">
+                  <div class="slider-group" data-brush-prop="brushSize">
+                    <div class="slider-header">
+                      <label for="slider-mask-brush-size" class="slider-label" data-brush-reset="brushSize">Size</label>
+                      <output for="slider-mask-brush-size" id="value-mask-brush-size" class="slider-value" data-brush-reset="brushSize">35</output>
+                    </div>
+                    <div class="slider-track-wrap">
+                      <input type="range" id="slider-mask-brush-size" class="slider-input brush-slider-input" data-brush-prop="brushSize" min="5" max="100" step="1" value="35" />
+                    </div>
+                  </div>
+
+                  <div class="slider-group" data-brush-prop="feather">
+                    <div class="slider-header">
+                      <label for="slider-mask-brush-feather" class="slider-label" data-brush-reset="feather">Feather</label>
+                      <output for="slider-mask-brush-feather" id="value-mask-brush-feather" class="slider-value" data-brush-reset="feather">50</output>
+                    </div>
+                    <div class="slider-track-wrap">
+                      <input type="range" id="slider-mask-brush-feather" class="slider-input brush-slider-input" data-brush-prop="feather" min="0" max="100" step="1" value="50" />
+                    </div>
+                  </div>
+
+                  <div class="slider-group" data-brush-prop="flow">
+                    <div class="slider-header">
+                      <label for="slider-mask-brush-flow" class="slider-label" data-brush-reset="flow">Flow</label>
+                      <output for="slider-mask-brush-flow" id="value-mask-brush-flow" class="slider-value" data-brush-reset="flow">80</output>
+                    </div>
+                    <div class="slider-track-wrap">
+                      <input type="range" id="slider-mask-brush-flow" class="slider-input brush-slider-input" data-brush-prop="flow" min="1" max="100" step="1" value="80" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="sliders-list">
+                <div class="slider-group" data-mask-prop="exposure">
+                  <div class="slider-header">
+                    <label for="slider-mask-exposure" class="slider-label" data-mask-reset="exposure">Exposure</label>
+                    <output for="slider-mask-exposure" id="value-mask-exposure" class="slider-value" data-mask-reset="exposure">0</output>
+                  </div>
+                  <div class="slider-track-wrap">
+                    <span class="zero-tick" aria-hidden="true"></span>
+                    <input type="range" id="slider-mask-exposure" class="slider-input mask-slider-input" data-mask-prop="exposure" min="-100" max="100" step="1" value="0" />
+                  </div>
+                </div>
+
+                <div class="slider-group" data-mask-prop="contrast">
+                  <div class="slider-header">
+                    <label for="slider-mask-contrast" class="slider-label" data-mask-reset="contrast">Contrast</label>
+                    <output for="slider-mask-contrast" id="value-mask-contrast" class="slider-value" data-mask-reset="contrast">0</output>
+                  </div>
+                  <div class="slider-track-wrap">
+                    <span class="zero-tick" aria-hidden="true"></span>
+                    <input type="range" id="slider-mask-contrast" class="slider-input mask-slider-input" data-mask-prop="contrast" min="-100" max="100" step="1" value="0" />
+                  </div>
+                </div>
+
+                <div class="slider-group" data-mask-prop="highlights">
+                  <div class="slider-header">
+                    <label for="slider-mask-highlights" class="slider-label" data-mask-reset="highlights">Highlights</label>
+                    <output for="slider-mask-highlights" id="value-mask-highlights" class="slider-value" data-mask-reset="highlights">0</output>
+                  </div>
+                  <div class="slider-track-wrap">
+                    <span class="zero-tick" aria-hidden="true"></span>
+                    <input type="range" id="slider-mask-highlights" class="slider-input mask-slider-input" data-mask-prop="highlights" min="-100" max="100" step="1" value="0" />
+                  </div>
+                </div>
+
+                <div class="slider-group" data-mask-prop="shadows">
+                  <div class="slider-header">
+                    <label for="slider-mask-shadows" class="slider-label" data-mask-reset="shadows">Shadows</label>
+                    <output for="slider-mask-shadows" id="value-mask-shadows" class="slider-value" data-mask-reset="shadows">0</output>
+                  </div>
+                  <div class="slider-track-wrap">
+                    <span class="zero-tick" aria-hidden="true"></span>
+                    <input type="range" id="slider-mask-shadows" class="slider-input mask-slider-input" data-mask-prop="shadows" min="-100" max="100" step="1" value="0" />
+                  </div>
+                </div>
+
+                <div class="slider-group" data-mask-prop="temperature">
+                  <div class="slider-header">
+                    <label for="slider-mask-temperature" class="slider-label" data-mask-reset="temperature">Temperature</label>
+                    <output for="slider-mask-temperature" id="value-mask-temperature" class="slider-value" data-mask-reset="temperature">0</output>
+                  </div>
+                  <div class="slider-track-wrap">
+                    <span class="zero-tick" aria-hidden="true"></span>
+                    <input type="range" id="slider-mask-temperature" class="slider-input mask-slider-input" data-mask-prop="temperature" min="-100" max="100" step="1" value="0" />
+                  </div>
+                </div>
+
+                <div class="slider-group" data-mask-prop="saturation">
+                  <div class="slider-header">
+                    <label for="slider-mask-saturation" class="slider-label" data-mask-reset="saturation">Saturation</label>
+                    <output for="slider-mask-saturation" id="value-mask-saturation" class="slider-value" data-mask-reset="saturation">0</output>
+                  </div>
+                  <div class="slider-track-wrap">
+                    <span class="zero-tick" aria-hidden="true"></span>
+                    <input type="range" id="slider-mask-saturation" class="slider-input mask-slider-input" data-mask-prop="saturation" min="-100" max="100" step="1" value="0" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SPOT REMOVAL PANEL -->
+        <section class="tab-panel is-hidden" id="panel-spot" data-panel="spot" aria-label="Spot removal">
+          <div class="spot-controls">
+            <div class="spot-top-row">
+              <div class="spot-mode-group" role="radiogroup" aria-label="Spot removal mode">
+                <button type="button" class="spot-mode-btn is-active" id="spot-mode-heal-btn" data-spot-mode="heal" role="radio" aria-checked="true">Heal</button>
+                <button type="button" class="spot-mode-btn" id="spot-mode-clone-btn" data-spot-mode="clone" role="radio" aria-checked="false">Clone</button>
+              </div>
+
+              <span class="spot-count-pill" id="spot-count-label">0 / 20</span>
+
+              <div class="spot-actions-row">
+                <button type="button" id="show-spots-toggle-btn" class="btn btn-secondary btn-spot-toggle" disabled aria-pressed="false" aria-label="Show all spots as outlined circles">
+                  <span class="spot-outline-dot" aria-hidden="true"></span>
+                  <span>Show spots</span>
+                </button>
+
+                <button type="button" id="delete-spot-btn" class="btn btn-secondary btn-spot-delete" disabled aria-label="Delete selected spot">
+                  <span>Delete spot</span>
+                </button>
+              </div>
+            </div>
+
+            <p class="spot-hint" id="spot-hint">Tap a spot on the photo to remove it. Drag circles to adjust.</p>
+
+            <div class="sliders-list">
+              <div class="slider-group" data-spot-prop="size">
+                <div class="slider-header">
+                  <label for="slider-spot-size" class="slider-label" data-spot-reset="size">Size</label>
+                  <output for="slider-spot-size" id="value-spot-size" class="slider-value" data-spot-reset="size">35</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <input type="range" id="slider-spot-size" class="slider-input spot-slider-input" data-spot-prop="size" min="5" max="100" step="1" value="35" />
+                </div>
+              </div>
+
+              <div class="slider-group" data-spot-prop="opacity">
+                <div class="slider-header">
+                  <label for="slider-spot-opacity" class="slider-label" data-spot-reset="opacity">Opacity</label>
+                  <output for="slider-spot-opacity" id="value-spot-opacity" class="slider-value" data-spot-reset="opacity">100</output>
+                </div>
+                <div class="slider-track-wrap">
+                  <input type="range" id="slider-spot-opacity" class="slider-input spot-slider-input" data-spot-prop="opacity" min="0" max="100" step="1" value="100" />
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- CROP PANEL -->
+        <section class="tab-panel is-hidden" id="panel-crop" data-panel="crop" aria-label="Crop and geometry">
+          <div class="crop-controls">
+            <!-- Horizontally scrollable row of aspect ratio presets + Custom -->
+            <div class="aspect-scroll-row" role="group" aria-label="Aspect ratio presets">
+              <button type="button" class="aspect-btn is-active" data-aspect="free">Free</button>
+              <button type="button" class="aspect-btn" data-aspect="original">Original</button>
+              <button type="button" class="aspect-btn" data-aspect="1:1">1:1</button>
+              <button type="button" class="aspect-btn" data-aspect="4:5">4:5</button>
+              <button type="button" class="aspect-btn" data-aspect="5:4">5:4</button>
+              <button type="button" class="aspect-btn" data-aspect="3:2">3:2</button>
+              <button type="button" class="aspect-btn" data-aspect="2:3">2:3</button>
+              <button type="button" class="aspect-btn" data-aspect="4:3">4:3</button>
+              <button type="button" class="aspect-btn" data-aspect="3:4">3:4</button>
+              <button type="button" class="aspect-btn" data-aspect="16:9">16:9</button>
+              <button type="button" class="aspect-btn" data-aspect="9:16">9:16</button>
+              <button type="button" class="aspect-btn" data-aspect="custom">Custom</button>
+            </div>
+
+            <!-- Custom Aspect Ratio Width : Height inputs (shown when Custom is active) -->
+            <div class="crop-custom-row is-hidden" id="crop-custom-bar">
+              <span class="crop-custom-label">Custom ratio</span>
+              <div class="crop-custom-inputs">
+                <input
+                  type="number"
+                  id="crop-custom-w"
+                  class="crop-custom-input"
+                  min="1"
+                  max="9999"
+                  step="any"
+                  value="4"
+                  aria-label="Custom aspect ratio width"
+                />
+                <span class="crop-custom-sep" aria-hidden="true">:</span>
+                <input
+                  type="number"
+                  id="crop-custom-h"
+                  class="crop-custom-input"
+                  min="1"
+                  max="9999"
+                  step="any"
+                  value="5"
+                  aria-label="Custom aspect ratio height"
+                />
+              </div>
+            </div>
+
+            <!-- Flip orientation, Rotate 90°, Cancel, Apply -->
+            <div class="crop-tools-row">
+              <button type="button" id="crop-flip-btn" class="btn btn-secondary crop-tool-btn" aria-label="Flip crop orientation">
+                <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M15 21h2v-2h-2v2zm4-12h2V7h-2v2zM3 5v14c0 1.1.9 2 2 2h4v-2H5V5h4V3H5c-1.1 0-2 .9-2 2zm16-2v2h2c0-1.1-.9-2-2-2zm-8 20h2V1h-2v22zm8-6h2v-2h-2v2zM15 5h2V3h-2v2zm4 8h2v-2h-2v2zm0 8c1.1 0 2-.9 2-2h-2v2z"/>
+                </svg>
+                <span>Flip</span>
+              </button>
+
+              <button type="button" id="rotate-btn" class="btn btn-secondary crop-tool-btn" aria-label="Rotate 90 degrees">
+                <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M15.55 5.55L11 1v3.07C7.06 4.56 4 7.92 4 12s3.05 7.44 7 7.93v-2.02c-2.84-.48-5-2.94-5-5.91s2.16-5.43 5-5.91V10l4.55-4.45z"/>
+                </svg>
+                <span id="rotate-label">90°</span>
+              </button>
+
+              <button type="button" id="crop-cancel-btn" class="btn btn-ghost crop-tool-btn" aria-label="Cancel crop changes">
+                <span>Cancel</span>
+              </button>
+
+              <button type="button" id="crop-apply-btn" class="btn btn-primary crop-tool-btn" aria-label="Apply crop changes">
+                <span>Apply</span>
+              </button>
+            </div>
+
+            <div class="slider-group" data-edit-key="straighten">
+              <div class="slider-header">
+                <label for="slider-straighten" class="slider-label" data-reset-key="straighten">Straighten</label>
+                <output for="slider-straighten" id="value-straighten" class="slider-value" data-reset-key="straighten">0°</output>
+              </div>
+              <div class="slider-track-wrap">
+                <span class="zero-tick" aria-hidden="true"></span>
+                <input type="range" id="slider-straighten" class="slider-input" data-edit-key="straighten" min="-45" max="45" step="0.5" value="0" />
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- PRESETS PANEL -->
+        <section class="tab-panel is-hidden" id="panel-presets" data-panel="presets" aria-label="Color and light presets">
+          <div class="presets-header-row">
+            <span class="presets-hint">Tap to apply • Long-press custom preset to delete</span>
+            <button type="button" id="save-preset-btn" class="btn btn-secondary btn-save-preset">
+              <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>
+              </svg>
+              <span>Save as preset</span>
+            </button>
+          </div>
+          <div class="presets-strip" id="presets-strip" role="list"></div>
+        </section>
+
+        <!-- SNAPSHOTS PANEL -->
+        <section class="tab-panel is-hidden" id="panel-snapshots" data-panel="snapshots" aria-label="Saved edit snapshots">
+          <div class="snapshots-header-row">
+            <span class="snapshots-hint" id="snapshots-count-label">Saved states for this photo</span>
+            <button type="button" id="save-snapshot-btn" class="btn btn-secondary btn-save-snapshot" disabled>
+              <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>
+              </svg>
+              <span>Save snapshot</span>
+            </button>
+          </div>
+          <p class="snapshots-empty-hint" id="snapshots-empty-hint">No snapshots yet. Save your current look to revisit it anytime.</p>
+          <div class="snapshots-list" id="snapshots-list" role="list"></div>
+        </section>
+
+        <!-- HISTORY PANEL -->
+        <section class="tab-panel is-hidden" id="panel-history" data-panel="history" aria-label="Edit history steps">
+          <div class="history-header-row">
+            <span class="history-step-label" id="history-step-label">0 steps</span>
+            <span class="history-hint">Tap any step to jump</span>
+          </div>
+          <div class="history-list" id="history-list" role="list"></div>
+        </section>
+      </div>
+
+      <!-- Lightroom-Style Bottom Navigation Tabs -->
+      <nav class="tab-bar tab-bar-13" role="tablist" aria-label="Editing panels">
+        <button type="button" class="tab-btn is-active" role="tab" aria-selected="true" data-tab="light">
+          <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 7c-2.76 0-5 2.24-5 5s2.24 5 5 5 5-2.24 5-5-2.24-5-5-5zM2 13h2c.55 0 1-.45 1-1s-.45-1-1-1H2c-.55 0-1 .45-1 1s.45 1 1 1zm18 0h2c.55 0 1-.45 1-1s-.45-1-1-1h-2c-.55 0-1 .45-1 1s.45 1 1 1zM11 2v2c0 .55.45 1 1 1s1-.45 1-1V2c0-.55-.45-1-1-1s-1 .45-1 1zm0 18v2c0 .55.45 1 1 1s1-.45 1-1v-2c0-.55-.45-1-1-1s-1 .45-1 1zM5.99 4.58a.996.996 0 0 0-1.41 0 .996.996 0 0 0 0 1.41l1.06 1.06c.39.39 1.03.39 1.41 0s.39-1.03 0-1.41L5.99 4.58zm12.37 12.37a.996.996 0 0 0-1.41 0 .996.996 0 0 0 0 1.41l1.06 1.06c.39.39 1.03.39 1.41 0a.996.996 0 0 0 0-1.41l-1.06-1.06zm1.06-10.96a.996.996 0 0 0 0-1.41.996.996 0 0 0-1.41 0l-1.06 1.06c-.39.39-.39 1.03 0 1.41s1.03.39 1.41 0l1.06-1.06zM7.05 18.36a.996.996 0 0 0 0-1.41.996.996 0 0 0-1.41 0l-1.06 1.06c-.39.39-.39 1.03 0 1.41s1.03.39 1.41 0l1.06-1.06z"/>
+          </svg>
+          <span>Light</span>
+        </button>
+
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="color">
+          <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3a9 9 0 0 0 0 18c.83 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c2.76 0 5-2.24 5-5 0-4.42-4.03-8-9-8zm-5.5 9c-.83 0-1.5-.67-1.5-1.5S5.67 9 6.5 9 8 9.67 8 10.5 7.33 12 6.5 12zm3-4C8.67 8 8 7.33 8 6.5S8.67 5 9.5 5s1.5.67 1.5 1.5S10.33 8 9.5 8zm5 0c-.83 0-1.5-.67-1.5-1.5S13.67 5 14.5 5s1.5.67 1.5 1.5S15.33 8 14.5 8zm3 4c-.83 0-1.5-.67-1.5-1.5S16.67 9 17.5 9s1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/>
+          </svg>
+          <span>Color</span>
+        </button>
+
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="detail">
+          <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3L2 20h20L12 3zm0 4.8L18.4 18H5.6L12 7.8z"/>
+          </svg>
+          <span>Detail</span>
+        </button>
+
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="effects">
+          <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="2"/>
+            <ellipse cx="12" cy="12" rx="6" ry="4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2 2"/>
+            <circle cx="8" cy="9" r="1"/>
+            <circle cx="16" cy="15" r="1"/>
+          </svg>
+          <span>Effects</span>
+        </button>
+
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="grading">
+          <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="9" cy="9" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/>
+            <circle cx="15" cy="9" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/>
+            <circle cx="12" cy="15" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/>
+          </svg>
+          <span>Grading</span>
+        </button>
+
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="hsl">
+          <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 2C6.49 2 2 6.49 2 12s4.49 10 10 10 10-4.49 10-10S17.51 2 12 2zm-5 9.5a2 2 0 1 1 0-4 2 2 0 0 1 0 4zm3-4a2 2 0 1 1 0-4 2 2 0 0 1 0 4zm4 0a2 2 0 1 1 0-4 2 2 0 0 1 0 4zm3 4a2 2 0 1 1 0-4 2 2 0 0 1 0 4zm-5 6.5a3 3 0 1 1 0-6 3 3 0 0 1 0 6z"/>
+          </svg>
+          <span>HSL</span>
+        </button>
+
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="curve">
+          <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 19c3.5-1 5.8-3.8 7.5-7.4C12.3 7.8 14.8 5 21 5v2c-5 0-6.9 2.3-8.6 5.8C10.5 16.8 7.9 19.9 3 21v-2z"/>
+            <circle cx="5" cy="19" r="2"/>
+            <circle cx="12" cy="12" r="2"/>
+            <circle cx="19" cy="6" r="2"/>
+          </svg>
+          <span>Curve</span>
+        </button>
+
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="masks">
+          <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm0-13a5 5 0 1 0 0 10 5 5 0 0 0 0-10z"/>
+          </svg>
+          <span>Masks</span>
+        </button>
+
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="spot">
+          <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="5" fill="none" stroke="currentColor" stroke-width="2"/>
+            <circle cx="12" cy="12" r="1.5"/>
+            <path d="M12 2v3m0 14v3M2 12h3m14 0h3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          <span>Spot</span>
+        </button>
+
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="crop">
+          <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M17 15h2V7c0-1.1-.9-2-2-2H9v2h8v8zM7 17V1H5v4H1v2h4v10c0 1.1.9 2 2 2h10v4h2v-4h4v-2H7z"/>
+          </svg>
+          <span>Crop</span>
+        </button>
+
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="presets">
+          <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-7 15.5c-3.59 0-6.5-2.91-6.5-6.5S8.41 5.5 12 5.5s6.5 2.91 6.5 6.5-2.91 6.5-6.5 6.5zm0-10.5c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4-1.79-4-4-4z"/>
+          </svg>
+          <span>Presets</span>
+        </button>
+
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="snapshots">
+          <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/>
+          </svg>
+          <span>Snapshots</span>
+        </button>
+
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="history">
+          <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z"/>
+          </svg>
+          <span>History</span>
+        </button>
+      </nav>
+    </footer>
+  </div>
+
+  <!-- ========================================================================
+       IN-APP MODALS (Save Preset & Delete Confirmation)
+       ======================================================================== -->
+  <div class="modal-backdrop is-hidden" id="save-preset-modal" role="dialog" aria-modal="true" aria-labelledby="save-preset-title">
+    <div class="modal-card">
+      <h2 class="modal-title" id="save-preset-title">Save as Preset</h2>
+      <p class="modal-subtitle">Saves Light, Color, Detail, Vignette, Color Grading, HSL, and Curve adjustments.</p>
+      <input
+        type="text"
+        id="preset-name-input"
+        class="modal-input"
+        maxlength="32"
+        placeholder="e.g. Golden Hour"
+        autocomplete="off"
+      />
+      <label class="modal-checkbox-row" for="preset-include-grain">
+        <input type="checkbox" id="preset-include-grain" class="modal-checkbox" />
+        <span>Include grain</span>
+      </label>
+      <div class="modal-actions">
+        <button type="button" id="cancel-save-preset-btn" class="btn btn-secondary">Cancel</button>
+        <button type="button" id="confirm-save-preset-btn" class="btn btn-primary">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop is-hidden" id="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+    <div class="modal-card">
+      <h2 class="modal-title" id="confirm-modal-title">Delete?</h2>
+      <p class="modal-subtitle" id="confirm-modal-message"></p>
+      <div class="modal-actions">
+        <button type="button" id="confirm-cancel-btn" class="btn btn-secondary">Cancel</button>
+        <button type="button" id="confirm-ok-btn" class="btn btn-danger">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Batch Export Options / Progress / Summary Modal -->
+  <div class="modal-backdrop is-hidden" id="batch-export-modal" role="dialog" aria-modal="true" aria-labelledby="batch-export-title">
+    <div class="modal-card batch-export-card">
+      <!-- 1. Export Options -->
+      <div id="batch-export-options-view">
+        <h2 class="modal-title" id="batch-export-title">Batch Export</h2>
+        <p class="modal-subtitle" id="batch-export-options-subtitle">0 photos selected</p>
+
+        <div class="batch-option-group">
+          <span class="batch-option-label">Format</span>
+          <div class="batch-format-grid" role="radiogroup" aria-label="Export file format">
+            <button type="button" class="batch-seg-btn" id="batch-format-original-btn" data-batch-format="original" role="radio" aria-checked="false">Original</button>
+            <button type="button" class="batch-seg-btn is-active" id="batch-format-jpg-btn" data-batch-format="jpeg" role="radio" aria-checked="true">JPEG</button>
+            <button type="button" class="batch-seg-btn" id="batch-format-png-btn" data-batch-format="png" role="radio" aria-checked="false">PNG</button>
+            <button type="button" class="batch-seg-btn" id="batch-format-webp-btn" data-batch-format="webp" role="radio" aria-checked="false">WebP</button>
+            <button type="button" class="batch-seg-btn" id="batch-format-tiff-btn" data-batch-format="tiff" role="radio" aria-checked="false">TIFF</button>
+            <button type="button" class="batch-seg-btn" id="batch-format-psd-btn" data-batch-format="psd" role="radio" aria-checked="false">PSD</button>
+          </div>
+        </div>
+
+        <div class="batch-option-group" id="batch-quality-group">
+          <div class="slider-header">
+            <label for="slider-batch-quality" class="batch-option-label">Quality</label>
+            <output for="slider-batch-quality" id="value-batch-quality" class="slider-value is-modified">92%</output>
+          </div>
+          <div class="slider-track-wrap">
+            <input type="range" id="slider-batch-quality" class="slider-input" min="50" max="100" step="1" value="92" />
+          </div>
+        </div>
+
+        <div class="batch-option-group">
+          <div class="settings-toggle-row">
+            <div class="settings-toggle-text">
+              <span class="batch-option-label">Remove metadata</span>
+              <span class="settings-danger-desc">Strip camera and date EXIF data on export</span>
+            </div>
+            <button
+              type="button"
+              id="batch-remove-metadata-toggle"
+              class="mask-toggle-btn"
+              role="switch"
+              aria-checked="false"
+              aria-label="Remove metadata"
+            >
+              Off
+            </button>
+          </div>
+        </div>
+
+        <div class="batch-option-group">
+          <span class="batch-option-label">Size <small class="batch-option-sub">(long edge)</small></span>
+          <div class="batch-size-grid" role="radiogroup" aria-label="Export output size">
+            <button type="button" class="batch-size-btn is-active" data-batch-size="original" role="radio" aria-checked="true">Original</button>
+            <button type="button" class="batch-size-btn" data-batch-size="4096" role="radio" aria-checked="false" aria-label="Long edge 4096 px">4096 px</button>
+            <button type="button" class="batch-size-btn" data-batch-size="2048" role="radio" aria-checked="false" aria-label="Long edge 2048 px">2048 px</button>
+            <button type="button" class="batch-size-btn" data-batch-size="1080" role="radio" aria-checked="false" aria-label="Long edge 1080 px">1080 px</button>
+          </div>
+        </div>
+
+        <div class="batch-option-group batch-filename-box">
+          <span class="batch-option-label">File name</span>
+          <span class="batch-filename-preview" id="batch-filename-preview">Original name + "-edited" (photo-edited.jpg)</span>
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" id="batch-options-cancel-btn" class="btn btn-secondary">Cancel</button>
+          <button type="button" id="batch-options-start-btn" class="btn btn-primary">Export</button>
+        </div>
+      </div>
+
+      <!-- 2. Sequential Export Progress -->
+      <div id="batch-export-progress-view" class="is-hidden">
+        <h2 class="modal-title">Exporting Photos</h2>
+        <p class="batch-progress-status" id="batch-export-progress-text">Exporting 1 of 1</p>
+        <p class="batch-progress-name" id="batch-export-current-name"></p>
+        <div
+          class="batch-progress-track"
+          id="batch-export-progress-bar"
+          role="progressbar"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow="0"
+        >
+          <div class="batch-progress-fill" id="batch-export-progress-fill"></div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="batch-export-progress-cancel-btn" class="btn btn-secondary">Cancel</button>
+        </div>
+      </div>
+
+      <!-- 3. Export Summary -->
+      <div id="batch-export-summary-view" class="is-hidden">
+        <h2 class="modal-title" id="batch-export-summary-title">Export Complete</h2>
+        <p class="modal-subtitle" id="batch-export-summary-subtitle"></p>
+        <ul class="batch-failed-list is-hidden" id="batch-export-failed-list" aria-label="Failed photos"></ul>
+        <div class="modal-actions">
+          <button type="button" id="batch-export-summary-close-btn" class="btn btn-primary">Done</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop is-hidden" id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="modal-card settings-card">
+      <div class="settings-header">
+        <h2 class="modal-title" id="settings-modal-title">Settings</h2>
+        <button type="button" id="settings-close-btn" class="btn btn-icon-only btn-ghost" aria-label="Close settings">
+          <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>
+          </svg>
+        </button>
+      </div>
+      <p class="modal-subtitle">Default export preferences and local device storage.</p>
+
+      <div class="batch-option-group">
+        <span class="batch-option-label">Default export format</span>
+        <div class="batch-format-grid" role="radiogroup" aria-label="Default export format">
+          <button type="button" class="batch-seg-btn" id="settings-format-original-btn" data-settings-format="original" role="radio" aria-checked="false">Original</button>
+          <button type="button" class="batch-seg-btn is-active" id="settings-format-jpg-btn" data-settings-format="jpeg" role="radio" aria-checked="true">JPEG</button>
+          <button type="button" class="batch-seg-btn" id="settings-format-png-btn" data-settings-format="png" role="radio" aria-checked="false">PNG</button>
+          <button type="button" class="batch-seg-btn" id="settings-format-webp-btn" data-settings-format="webp" role="radio" aria-checked="false">WebP</button>
+          <button type="button" class="batch-seg-btn" id="settings-format-tiff-btn" data-settings-format="tiff" role="radio" aria-checked="false">TIFF</button>
+          <button type="button" class="batch-seg-btn" id="settings-format-psd-btn" data-settings-format="psd" role="radio" aria-checked="false">PSD</button>
+        </div>
+      </div>
+
+      <div class="batch-option-group" id="settings-quality-group">
+        <div class="slider-header">
+          <label for="slider-settings-quality" class="batch-option-label">Default quality</label>
+          <output for="slider-settings-quality" id="value-settings-quality" class="slider-value is-modified">92%</output>
+        </div>
+        <div class="slider-track-wrap">
+          <input type="range" id="slider-settings-quality" class="slider-input" min="50" max="100" step="1" value="92" />
+        </div>
+      </div>
+
+      <div class="batch-option-group">
+        <div class="settings-toggle-row">
+          <div class="settings-toggle-text">
+            <span class="batch-option-label">Remove metadata</span>
+            <span class="settings-danger-desc">Strip camera and date EXIF data when exporting</span>
+          </div>
+          <button
+            type="button"
+            id="settings-remove-metadata-toggle"
+            class="mask-toggle-btn"
+            role="switch"
+            aria-checked="false"
+            aria-label="Remove metadata"
+          >
+            Off
+          </button>
+        </div>
+      </div>
+
+      <div class="batch-option-group">
+        <div class="settings-toggle-row">
+          <div class="settings-toggle-text">
+            <span class="batch-option-label">Show histogram by default</span>
+            <span class="settings-danger-desc">Display the live RGB histogram above editing panels</span>
+          </div>
+          <button
+            type="button"
+            id="settings-histogram-toggle"
+            class="mask-toggle-btn is-active"
+            role="switch"
+            aria-checked="true"
+            aria-label="Show histogram by default"
+          >
+            On
+          </button>
+        </div>
+      </div>
+
+      <div class="settings-backup-box" id="settings-backup-section">
+        <div class="settings-backup-text">
+          <div class="settings-backup-header-row">
+            <span class="batch-option-label">Backup &amp; Restore</span>
+            <span class="settings-last-backup-text" id="settings-last-backup-text">Last backup: Never</span>
+          </div>
+          <span class="settings-danger-desc">Back up edits, snapshots, ratings, flags, albums, presets, and settings as a small JSON file — or include original photos in a ZIP archive.</span>
+        </div>
+        <div class="settings-backup-reminder is-hidden" id="settings-backup-reminder" role="status">
+          <svg class="backup-reminder-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/>
+          </svg>
+          <span id="settings-backup-reminder-text">Friendly reminder: It has been over 30 days since your last backup.</span>
+        </div>
+        <!-- Backup save method setting: options unsupported by the current device are hidden by JS -->
+        <div class="settings-backup-method-group" id="settings-backup-method-group">
+          <span class="batch-option-label" id="settings-backup-method-label">Backup save method</span>
+          <div
+            class="settings-backup-method-grid"
+            role="radiogroup"
+            aria-labelledby="settings-backup-method-label"
+          >
+            <button
+              type="button"
+              class="batch-seg-btn is-active"
+              id="settings-backup-method-ask-btn"
+              data-backup-save-method="ask"
+              role="radio"
+              aria-checked="true"
+            >Ask every time</button>
+            <button
+              type="button"
+              class="batch-seg-btn"
+              id="settings-backup-method-share-btn"
+              data-backup-save-method="share"
+              role="radio"
+              aria-checked="false"
+            >Share sheet</button>
+            <button
+              type="button"
+              class="batch-seg-btn"
+              id="settings-backup-method-download-btn"
+              data-backup-save-method="download"
+              role="radio"
+              aria-checked="false"
+            >Download</button>
+          </div>
+        </div>
+        <div class="settings-backup-actions">
+          <button type="button" id="settings-backup-edits-btn" class="btn btn-secondary settings-backup-btn">
+            <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/>
+            </svg>
+            <span>Backup</span>
+          </button>
+          <button type="button" id="settings-backup-photos-btn" class="btn btn-secondary settings-backup-btn">
+            <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-4 10h-3v3h-2v-3H8v-2h3v-3h2v3h3v2z"/>
+            </svg>
+            <span>Backup with photos</span>
+          </button>
+          <button type="button" id="settings-restore-edits-btn" class="btn btn-secondary settings-backup-btn settings-backup-btn-full">
+            <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z"/>
+            </svg>
+            <span>Restore</span>
+          </button>
+        </div>
+        <p class="settings-backup-tip" id="settings-backup-tip">
+          <svg class="backup-tip-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM17 13l-5 5-5-5h3V9h4v4h3z"/>
+          </svg>
+          <span>Save your backup to Google Drive or another cloud so you can recover your photos if you lose this device.</span>
+        </p>
+        <!-- No strict accept filter so Android/browsers allow selecting backup files regardless of renamed extension or MIME type -->
+        <input
+          type="file"
+          id="restore-backup-input"
+          hidden
+          aria-hidden="true"
+        />
+      </div>
+
+      <div class="settings-danger-box">
+        <div class="settings-danger-text">
+          <span class="batch-option-label">Device Storage</span>
+          <span class="settings-danger-desc">Remove all saved photos, edits, custom presets, and reset preferences.</span>
+        </div>
+        <button type="button" id="settings-clear-data-btn" class="btn btn-danger settings-clear-btn">Clear all data</button>
+      </div>
+
+      <section class="settings-about-box" id="settings-about-section" aria-labelledby="settings-about-heading">
+        <span class="settings-about-heading" id="settings-about-heading">About</span>
+        <div class="settings-about-row">
+          <img src="./icons/icon-192.png" alt="VSE Photo Editor icon" class="settings-about-icon" width="44" height="44" />
+          <div class="settings-about-meta">
+            <strong class="settings-about-app">VSE Photo Editor</strong>
+            <span class="settings-about-dev">Developed by VSE DEVELOPER</span>
+            <span class="settings-about-version" id="settings-version-text">Version 1.0</span>
+            <span class="settings-about-note">Completely free to use — no subscriptions, ads, or watermarks on your photos.</span>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Large PSD (>50 MP) Memory Warning Modal -->
+  <div class="modal-backdrop is-hidden" id="psd-warning-modal" role="dialog" aria-modal="true" aria-labelledby="psd-warning-title">
+    <div class="modal-card batch-export-card">
+      <h2 class="modal-title" id="psd-warning-title">Large PSD Export</h2>
+      <p class="modal-subtitle" id="psd-warning-message">
+        This image is over 50 megapixels and exporting as a full-resolution PSD may exceed your phone's available memory.
+      </p>
+      <div class="psd-warning-actions">
+        <button type="button" id="psd-warn-smaller-btn" class="btn btn-primary psd-warning-btn">Export Smaller PSD</button>
+        <button type="button" id="psd-warn-jpeg-btn" class="btn btn-secondary psd-warning-btn">Export as JPEG Instead</button>
+        <button type="button" id="psd-warn-continue-btn" class="btn btn-secondary psd-warning-btn">Export Full-Size PSD Anyway</button>
+        <button type="button" id="psd-warn-cancel-btn" class="btn btn-ghost psd-warning-btn">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Large RAW File Memory Warning Modal -->
+  <div class="modal-backdrop is-hidden" id="raw-warning-modal" role="dialog" aria-modal="true" aria-labelledby="raw-warning-title">
+    <div class="modal-card batch-export-card">
+      <h2 class="modal-title" id="raw-warning-title">Large RAW File</h2>
+      <p class="modal-subtitle" id="raw-warning-message">
+        This RAW file is very large and full sensor decoding may use significant phone memory.
+      </p>
+      <div class="psd-warning-actions">
+        <button type="button" id="raw-warn-preview-btn" class="btn btn-primary psd-warning-btn">Open Embedded Preview</button>
+        <button type="button" id="raw-warn-continue-btn" class="btn btn-secondary psd-warning-btn">Decode RAW Anyway</button>
+        <button type="button" id="raw-warn-cancel-btn" class="btn btn-ghost psd-warning-btn">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- First-Time Onboarding Hint Modal (3 steps: Import, Edit, Export) -->
+  <div class="modal-backdrop is-hidden" id="onboarding-modal" role="dialog" aria-modal="true" aria-labelledby="onboarding-modal-title">
+    <div class="modal-card onboarding-card">
+      <h2 class="modal-title" id="onboarding-modal-title">Welcome to VSE Photo Editor</h2>
+      <p class="modal-subtitle">Your non-destructive mobile darkroom in 3 quick steps:</p>
+
+      <ol class="onboarding-steps">
+        <li class="onboarding-step">
+          <span class="onboarding-step-num" aria-hidden="true">1</span>
+          <div class="onboarding-step-body">
+            <strong class="onboarding-step-title">Import</strong>
+            <span class="onboarding-step-desc">Add photos from your gallery or camera. Originals stay untouched on your device.</span>
+          </div>
+        </li>
+        <li class="onboarding-step">
+          <span class="onboarding-step-num" aria-hidden="true">2</span>
+          <div class="onboarding-step-body">
+            <strong class="onboarding-step-title">Edit</strong>
+            <span class="onboarding-step-desc">Shape Light, Color, HSL, Tone Curve, Masks, Spot Removal, and Presets anytime.</span>
+          </div>
+        </li>
+        <li class="onboarding-step">
+          <span class="onboarding-step-num" aria-hidden="true">3</span>
+          <div class="onboarding-step-body">
+            <strong class="onboarding-step-title">Export</strong>
+            <span class="onboarding-step-desc">Save crisp full-resolution JPG or PNG images individually or in batches.</span>
+          </div>
+        </li>
+      </ol>
+
+      <div class="modal-actions">
+        <button type="button" id="onboarding-dismiss-btn" class="btn btn-primary onboarding-dismiss-btn">Get started</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Create / Rename Album Modal -->
+  <div class="modal-backdrop is-hidden" id="album-name-modal" role="dialog" aria-modal="true" aria-labelledby="album-name-modal-title">
+    <div class="modal-card">
+      <h2 class="modal-title" id="album-name-modal-title">New Album</h2>
+      <p class="modal-subtitle" id="album-name-modal-subtitle">Organize photos into custom collections.</p>
+      <input
+        type="text"
+        id="album-name-input"
+        class="modal-input"
+        maxlength="40"
+        placeholder="e.g. Street Trip"
+        autocomplete="off"
+      />
+      <div class="modal-actions">
+        <button type="button" id="album-name-cancel-btn" class="btn btn-secondary">Cancel</button>
+        <button type="button" id="album-name-save-btn" class="btn btn-primary">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add Selected Photos to Album Modal -->
+  <div class="modal-backdrop is-hidden" id="add-to-album-modal" role="dialog" aria-modal="true" aria-labelledby="add-to-album-title">
+    <div class="modal-card batch-export-card">
+      <div class="settings-header">
+        <h2 class="modal-title" id="add-to-album-title">Add to Album</h2>
+        <button type="button" id="add-to-album-new-btn" class="btn btn-secondary btn-compact" aria-label="Create new album">
+          + New album
+        </button>
+      </div>
+      <p class="modal-subtitle" id="add-to-album-subtitle">Choose one or more albums for the selected photos.</p>
+      <div class="add-to-album-list" id="add-to-album-list" role="group" aria-label="Albums"></div>
+      <div class="modal-actions">
+        <button type="button" id="add-to-album-cancel-btn" class="btn btn-secondary">Cancel</button>
+        <button type="button" id="add-to-album-confirm-btn" class="btn btn-primary">Add</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Copy Edits Group Selection Modal -->
+  <div class="modal-backdrop is-hidden" id="copy-edits-modal" role="dialog" aria-modal="true" aria-labelledby="copy-edits-modal-title">
+    <div class="modal-card batch-export-card">
+      <div class="settings-header">
+        <h2 class="modal-title" id="copy-edits-modal-title">Copy Edits</h2>
+        <div class="copy-edits-quick-actions">
+          <button type="button" id="copy-edits-defaults-btn" class="btn btn-ghost btn-compact">Default</button>
+          <button type="button" id="copy-edits-all-btn" class="btn btn-ghost btn-compact">All</button>
+        </div>
+      </div>
+      <p class="modal-subtitle">Choose which edit groups to copy to other photos.</p>
+      <div class="copy-edits-list" id="copy-edits-list" role="group" aria-label="Edit groups to copy">
+        <label class="copy-edit-row" for="copy-group-light">
+          <input type="checkbox" id="copy-group-light" class="modal-checkbox copy-edit-group-checkbox" data-copy-group="light" checked />
+          <span class="copy-edit-row-label">Light</span>
+        </label>
+        <label class="copy-edit-row" for="copy-group-color">
+          <input type="checkbox" id="copy-group-color" class="modal-checkbox copy-edit-group-checkbox" data-copy-group="color" checked />
+          <span class="copy-edit-row-label">Color</span>
+        </label>
+        <label class="copy-edit-row" for="copy-group-hsl">
+          <input type="checkbox" id="copy-group-hsl" class="modal-checkbox copy-edit-group-checkbox" data-copy-group="hsl" checked />
+          <span class="copy-edit-row-label">HSL</span>
+        </label>
+        <label class="copy-edit-row" for="copy-group-curve">
+          <input type="checkbox" id="copy-group-curve" class="modal-checkbox copy-edit-group-checkbox" data-copy-group="curve" checked />
+          <span class="copy-edit-row-label">Curve</span>
+        </label>
+        <label class="copy-edit-row" for="copy-group-detail">
+          <input type="checkbox" id="copy-group-detail" class="modal-checkbox copy-edit-group-checkbox" data-copy-group="detail" checked />
+          <span class="copy-edit-row-label">Detail</span>
+        </label>
+        <label class="copy-edit-row" for="copy-group-effects">
+          <input type="checkbox" id="copy-group-effects" class="modal-checkbox copy-edit-group-checkbox" data-copy-group="effects" checked />
+          <span class="copy-edit-row-label">Effects</span>
+        </label>
+        <label class="copy-edit-row" for="copy-group-grading">
+          <input type="checkbox" id="copy-group-grading" class="modal-checkbox copy-edit-group-checkbox" data-copy-group="grading" checked />
+          <span class="copy-edit-row-label">Grading</span>
+        </label>
+        <label class="copy-edit-row" for="copy-group-crop">
+          <input type="checkbox" id="copy-group-crop" class="modal-checkbox copy-edit-group-checkbox" data-copy-group="crop" />
+          <span class="copy-edit-row-label">Crop and Rotation</span>
+        </label>
+        <label class="copy-edit-row" for="copy-group-masks">
+          <input type="checkbox" id="copy-group-masks" class="modal-checkbox copy-edit-group-checkbox" data-copy-group="masks" />
+          <span class="copy-edit-row-label">Masks</span>
+        </label>
+        <label class="copy-edit-row" for="copy-group-spots">
+          <input type="checkbox" id="copy-group-spots" class="modal-checkbox copy-edit-group-checkbox" data-copy-group="spots" />
+          <span class="copy-edit-row-label">Spots</span>
+        </label>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="copy-edits-cancel-btn" class="btn btn-secondary">Cancel</button>
+        <button type="button" id="copy-edits-confirm-btn" class="btn btn-primary">Copy</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Save / Rename Snapshot Modal -->
+  <div class="modal-backdrop is-hidden" id="snapshot-name-modal" role="dialog" aria-modal="true" aria-labelledby="snapshot-name-modal-title">
+    <div class="modal-card">
+      <h2 class="modal-title" id="snapshot-name-modal-title">Save Snapshot</h2>
+      <p class="modal-subtitle" id="snapshot-name-modal-subtitle">Stores your current edit settings so you can return to them later.</p>
+      <input
+        type="text"
+        id="snapshot-name-input"
+        class="modal-input"
+        maxlength="48"
+        placeholder="Snapshot name"
+        autocomplete="off"
+      />
+      <div class="modal-actions">
+        <button type="button" id="snapshot-name-cancel-btn" class="btn btn-secondary">Cancel</button>
+        <button type="button" id="snapshot-name-save-btn" class="btn btn-primary">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Library Batch Paste / Reset Edits Progress & Summary Modal -->
+  <div class="modal-backdrop is-hidden" id="batch-edits-modal" role="dialog" aria-modal="true" aria-labelledby="batch-edits-progress-title">
+    <div class="modal-card batch-export-card">
+      <div id="batch-edits-progress-view">
+        <h2 class="modal-title" id="batch-edits-progress-title">Applying Edits</h2>
+        <p class="batch-progress-status" id="batch-edits-progress-text">Updating 1 of 1</p>
+        <p class="batch-progress-name" id="batch-edits-current-name"></p>
+        <div
+          class="batch-progress-track"
+          id="batch-edits-progress-bar"
+          role="progressbar"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow="0"
+        >
+          <div class="batch-progress-fill" id="batch-edits-progress-fill"></div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="batch-edits-progress-cancel-btn" class="btn btn-secondary">Cancel</button>
+        </div>
+      </div>
+
+      <div id="batch-edits-summary-view" class="is-hidden">
+        <h2 class="modal-title" id="batch-edits-summary-title">Edits Applied</h2>
+        <p class="modal-subtitle" id="batch-edits-summary-subtitle"></p>
+        <ul class="batch-failed-list is-hidden" id="batch-edits-failed-list" aria-label="Skipped photos"></ul>
+        <div class="modal-actions">
+          <button type="button" id="batch-edits-summary-close-btn" class="btn btn-primary">Done</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Backup with Photos & Restore Progress / Summary Modal -->
+  <div class="modal-backdrop is-hidden" id="backup-progress-modal" role="dialog" aria-modal="true" aria-labelledby="backup-progress-title">
+    <div class="modal-card batch-export-card">
+      <div id="backup-progress-view">
+        <h2 class="modal-title" id="backup-progress-title">Creating Backup</h2>
+        <p class="batch-progress-status" id="backup-progress-text">Preparing…</p>
+        <p class="batch-progress-name" id="backup-current-name"></p>
+        <div
+          class="batch-progress-track"
+          id="backup-progress-bar"
+          role="progressbar"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow="0"
+        >
+          <div class="batch-progress-fill" id="backup-progress-fill"></div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="backup-progress-cancel-btn" class="btn btn-secondary">Cancel</button>
+        </div>
+      </div>
+
+      <div id="backup-summary-view" class="is-hidden">
+        <h2 class="modal-title" id="backup-summary-title">Backup Complete</h2>
+        <p class="modal-subtitle" id="backup-summary-subtitle"></p>
+        <p class="settings-danger-desc backup-summary-extra is-hidden" id="backup-summary-extra"></p>
+        <ul class="batch-failed-list is-hidden" id="backup-skipped-list" aria-label="Skipped items"></ul>
+        <div class="modal-actions">
+          <button type="button" id="backup-summary-close-btn" class="btn btn-primary">Done</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Fresh user-activation prompt shown only when slow ZIP creation expires browser Save/Share gesture -->
+  <div class="modal-backdrop is-hidden" id="backup-save-prompt-modal" role="dialog" aria-modal="true" aria-labelledby="backup-save-prompt-title">
+    <div class="modal-card batch-export-card">
+      <h2 class="modal-title" id="backup-save-prompt-title">Backup Ready to Save</h2>
+      <p class="modal-subtitle" id="backup-save-prompt-subtitle">Choose where to save your backup file.</p>
+      <div class="psd-warning-actions">
+        <button type="button" id="backup-save-prompt-picker-btn" class="btn btn-primary psd-warning-btn is-hidden">Save as…</button>
+        <button type="button" id="backup-save-prompt-share-btn" class="btn btn-primary psd-warning-btn is-hidden">Open Share sheet</button>
+        <button type="button" id="backup-save-prompt-download-btn" class="btn btn-secondary psd-warning-btn">Download file</button>
+        <button type="button" id="backup-save-prompt-cancel-btn" class="btn btn-ghost psd-warning-btn">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast is-hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <!-- Relative script paths keep module loading scoped to the hosting subfolder -->
+  <script src="./storage-db.js"></script>
+  <script src="./shader-engine.js"></script>
+  <script src="./image-formats.js"></script>
+  <script src="./zip-builder.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

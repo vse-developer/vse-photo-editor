@@ -1,0 +1,6 @@
+{
+  "name": "VSE Photo Editor",
+  "description": "Mobile-first Progressive Web App photo editor with non-destructive Canvas brightness and contrast adjustments and full-resolution JPG export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
