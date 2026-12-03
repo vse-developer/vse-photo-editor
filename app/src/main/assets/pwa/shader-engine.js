@@ -2263,6 +2263,28 @@
         } else if (typeof ImageData !== 'undefined' && source instanceof ImageData) {
           const rgba = new Uint8Array(source.data.buffer, source.data.byteOffset, source.data.byteLength);
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, source.width, source.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+        } else if (typeof ImageBitmap !== 'undefined' && source instanceof ImageBitmap) {
+          // Android Chrome / WebView ignores gl.UNPACK_FLIP_Y_WEBGL for ImageBitmap uploads,
+          // which caused full-res exports (using ImageBitmap) to render upside down while the
+          // HTMLCanvasElement preview was upright. Drawing to a scratch 2D canvas normalizes
+          // the upload so UNPACK_FLIP_Y_WEBGL flips Y consistently across all formats.
+          const tmpCanvas = document.createElement('canvas');
+          tmpCanvas.width = width;
+          tmpCanvas.height = height;
+          const tmpCtx = tmpCanvas.getContext('2d');
+          if (!tmpCtx) {
+            tmpCanvas.width = 0;
+            tmpCanvas.height = 0;
+            throw new Error('Could not allocate 2D canvas for ImageBitmap WebGL texture upload.');
+          }
+          try {
+            tmpCtx.imageSmoothingEnabled = false;
+            tmpCtx.drawImage(source, 0, 0, width, height);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tmpCanvas);
+          } finally {
+            tmpCanvas.width = 0;
+            tmpCanvas.height = 0;
+          }
         } else {
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
         }
@@ -2380,7 +2402,28 @@
             gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
             gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
             gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, overviewSource);
+            if (typeof ImageBitmap !== 'undefined' && overviewSource instanceof ImageBitmap) {
+              const tmpOvCanvas = document.createElement('canvas');
+              tmpOvCanvas.width = ovW;
+              tmpOvCanvas.height = ovH;
+              const tmpOvCtx = tmpOvCanvas.getContext('2d');
+              if (tmpOvCtx) {
+                try {
+                  tmpOvCtx.imageSmoothingEnabled = false;
+                  tmpOvCtx.drawImage(overviewSource, 0, 0, ovW, ovH);
+                  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tmpOvCanvas);
+                } finally {
+                  tmpOvCanvas.width = 0;
+                  tmpOvCanvas.height = 0;
+                }
+              } else {
+                tmpOvCanvas.width = 0;
+                tmpOvCanvas.height = 0;
+                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, overviewSource);
+              }
+            } else {
+              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, overviewSource);
+            }
             this.configurePhotoTextureSampling(this.overviewTexture, ovW, ovH, true);
             this.uploadedOverviewSource = overviewSource;
             this.uploadedOverviewWidth = ovW;

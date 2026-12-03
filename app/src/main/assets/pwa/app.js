@@ -10751,13 +10751,7 @@ async function renderPhotoForBatchExport(record, options) {
       transformedCanvas.width = 0;
       transformedCanvas.height = 0;
     }
-    try {
-      img.onload = null;
-      img.onerror = null;
-      img.src = '';
-    } catch (_) {
-      // ignore
-    }
+    disposeDecodedSource(img);
     URL.revokeObjectURL(objectUrl);
     if (typeof adjustmentEngine.releaseMemory === 'function') {
       adjustmentEngine.releaseMemory();
