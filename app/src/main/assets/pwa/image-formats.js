@@ -431,8 +431,149 @@
   // 3. Native Decoding, EXIF Orientation, HEIC (libheif), and TIFF (UTIF)
   // --------------------------------------------------------------------------
 
+  /**
+   * Returns pixel dimensions for HTMLImageElement, ImageBitmap, or HTMLCanvasElement.
+   */
+  function getImageDimensions(src) {
+    if (!src) return { width: 0, height: 0 };
+    const w = src.naturalWidth || src.width || 0;
+    const h = src.naturalHeight || src.height || 0;
+    return { width: w, height: h };
+  }
+
+  /**
+   * Normalizes any raw 8-bit, 16-bit, grayscale, RGB, RGBA, planar, or padded-stride
+   * buffer into a tightly packed 8-bit RGBA Uint8ClampedArray (width * height * 4).
+   * Delegates to AdjustmentEngine.normalizeToRgba8 when available.
+   */
+  function normalizeToRgba8Buffer(src, width, height, options) {
+    if (
+      global.VseAdjustmentEngine &&
+      typeof global.VseAdjustmentEngine.normalizeToRgba8 === 'function'
+    ) {
+      return global.VseAdjustmentEngine.normalizeToRgba8(src, width, height, options);
+    }
+    const opts = options || {};
+    const w = Math.max(1, Math.round(Number(width) || 0));
+    const h = Math.max(1, Math.round(Number(height) || 0));
+    const pixelCount = w * h;
+    const out = new Uint8ClampedArray(pixelCount * 4);
+    const channels = Math.max(1, Math.min(4, Number(opts.channels) || 4));
+    const planar = Boolean(opts.planar);
+    const invertGray = Boolean(opts.invertGray);
+    const ctorName = src && src.constructor ? src.constructor.name : '';
+    const is16Bit = src instanceof Uint16Array || ctorName === 'Uint16Array' || Boolean(opts.is16Bit);
+    const isFloat = src instanceof Float32Array || src instanceof Float64Array || ctorName === 'Float32Array' || ctorName === 'Float64Array';
+    const rowStride = Math.max(w * channels, Number(opts.rowStride) || 0);
+
+    const toByte = (v) => {
+      if (isFloat) return Math.max(0, Math.min(255, Math.round((v <= 1 ? v * 255 : v))));
+      if (is16Bit) return Math.max(0, Math.min(255, Math.round(v / 257)));
+      return v < 0 ? 0 : v > 255 ? 255 : v;
+    };
+
+    if (!src || typeof src.length !== 'number') {
+      throw new Error('Invalid pixel buffer for image conversion.');
+    }
+
+    if (planar) {
+      const planeStride = Math.max(w, Number(opts.rowStride) || w);
+      const planeSize = planeStride * h;
+      for (let y = 0; y < h; y += 1) {
+        for (let x = 0; x < w; x += 1) {
+          const pOff = y * planeStride + x;
+          const di = (y * w + x) * 4;
+          const r = toByte(src[pOff] || 0);
+          const g = channels >= 3 ? toByte(src[planeSize + pOff] || 0) : r;
+          const b = channels >= 3 ? toByte(src[planeSize * 2 + pOff] || 0) : r;
+          const a = channels === 4 ? toByte(src[planeSize * 3 + pOff] || 255) : (channels === 2 ? toByte(src[planeSize + pOff] || 255) : 255);
+          out[di] = invertGray && channels < 3 ? 255 - r : r;
+          out[di + 1] = invertGray && channels < 3 ? 255 - g : g;
+          out[di + 2] = invertGray && channels < 3 ? 255 - b : b;
+          out[di + 3] = a;
+        }
+      }
+      return out;
+    }
+
+    for (let y = 0; y < h; y += 1) {
+      const rowBase = y * rowStride;
+      for (let x = 0; x < w; x += 1) {
+        const si = rowBase + x * channels;
+        const di = (y * w + x) * 4;
+        if (si >= src.length) continue;
+        if (channels === 1) {
+          const g = toByte(src[si] || 0);
+          const val = invertGray ? 255 - g : g;
+          out[di] = val;
+          out[di + 1] = val;
+          out[di + 2] = val;
+          out[di + 3] = 255;
+        } else if (channels === 2) {
+          const g = toByte(src[si] || 0);
+          const val = invertGray ? 255 - g : g;
+          out[di] = val;
+          out[di + 1] = val;
+          out[di + 2] = val;
+          out[di + 3] = si + 1 < src.length ? toByte(src[si + 1]) : 255;
+        } else if (channels === 3) {
+          out[di] = toByte(src[si] || 0);
+          out[di + 1] = si + 1 < src.length ? toByte(src[si + 1]) : 0;
+          out[di + 2] = si + 2 < src.length ? toByte(src[si + 2]) : 0;
+          out[di + 3] = 255;
+        } else {
+          out[di] = toByte(src[si] || 0);
+          out[di + 1] = si + 1 < src.length ? toByte(src[si + 1]) : 0;
+          out[di + 2] = si + 2 < src.length ? toByte(src[si + 2]) : 0;
+          out[di + 3] = si + 3 < src.length ? toByte(src[si + 3]) : 255;
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Exposes naturalWidth/naturalHeight getters on ImageBitmap instances so existing
+   * dimension readers work identically for HTMLImageElement and ImageBitmap.
+   */
+  function ensureBitmapDimensionsApi(bitmap) {
+    if (!bitmap) return bitmap;
+    if (typeof bitmap.naturalWidth !== 'number') {
+      try {
+        Object.defineProperties(bitmap, {
+          naturalWidth: { configurable: true, get: () => bitmap.width },
+          naturalHeight: { configurable: true, get: () => bitmap.height }
+        });
+      } catch (_) {
+        // Fallback: callers also use getImageDimensions / getSourceWidth helpers
+      }
+    }
+    return bitmap;
+  }
+
+  /**
+   * Decodes standard browser-supported image files (JPEG, PNG, WebP, AVIF, GIF) directly
+   * with `createImageBitmap(blob, { imageOrientation: 'from-image' })`, falling back
+   * cleanly to HTMLImageElement if createImageBitmap options are unsupported.
+   */
   async function decodeNativeBlobToImage(blob) {
     const objectUrl = URL.createObjectURL(blob);
+
+    if (typeof createImageBitmap === 'function') {
+      try {
+        const bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+        if (bitmap && bitmap.width > 0 && bitmap.height > 0) {
+          ensureBitmapDimensionsApi(bitmap);
+          return { img: bitmap, bitmap, objectUrl, isImageBitmap: true };
+        }
+        if (bitmap && typeof bitmap.close === 'function') {
+          bitmap.close();
+        }
+      } catch (_) {
+        // Fall back to HTMLImageElement below
+      }
+    }
+
     const img = new Image();
     img.style.imageOrientation = 'from-image';
     try {
@@ -451,7 +592,7 @@
       if (!img.naturalWidth || !img.naturalHeight) {
         throw new Error('Loaded image has invalid dimensions.');
       }
-      return { img, objectUrl };
+      return { img, objectUrl, isImageBitmap: false };
     } catch (err) {
       URL.revokeObjectURL(objectUrl);
       throw err;
@@ -461,16 +602,29 @@
   /**
    * Draws an RGBA ImageData buffer onto a Canvas applying EXIF orientation (1..8)
    * so TIFF images with an Orientation tag (274) always open upright.
+   * Ensures tight 8-bit RGBA layout and high-quality 2D canvas smoothing.
    */
-  function drawRgbaWithOrientationToCanvas(rgbaBytes, width, height, orientation) {
+  function drawRgbaWithOrientationToCanvas(rgbaBytes, width, height, orientation, normOptions) {
+    const w = Math.max(1, Math.round(Number(width) || 0));
+    const h = Math.max(1, Math.round(Number(height) || 0));
+    const expectedLen = w * h * 4;
+    const normalizedRgba =
+      rgbaBytes instanceof Uint8ClampedArray &&
+      rgbaBytes.length === expectedLen &&
+      !normOptions
+        ? rgbaBytes
+        : normalizeToRgba8Buffer(rgbaBytes, w, h, normOptions || { channels: 4 });
+
     const srcCanvas = document.createElement('canvas');
-    srcCanvas.width = width;
-    srcCanvas.height = height;
+    srcCanvas.width = w;
+    srcCanvas.height = h;
     const srcCtx = srcCanvas.getContext('2d');
     if (!srcCtx) {
       throw new Error('2D canvas unavailable for image decoding.');
     }
-    const imgData = new ImageData(new Uint8ClampedArray(rgbaBytes), width, height);
+    srcCtx.imageSmoothingEnabled = true;
+    srcCtx.imageSmoothingQuality = 'high';
+    const imgData = new ImageData(normalizedRgba, w, h);
     srcCtx.putImageData(imgData, 0, 0);
 
     const ori = Number(orientation) || 1;
@@ -480,26 +634,28 @@
 
     const swapDims = ori >= 5 && ori <= 8;
     const outCanvas = document.createElement('canvas');
-    outCanvas.width = swapDims ? height : width;
-    outCanvas.height = swapDims ? width : height;
+    outCanvas.width = swapDims ? h : w;
+    outCanvas.height = swapDims ? w : h;
     const outCtx = outCanvas.getContext('2d');
     if (!outCtx) {
       srcCanvas.width = 0;
       srcCanvas.height = 0;
       return srcCanvas;
     }
+    outCtx.imageSmoothingEnabled = true;
+    outCtx.imageSmoothingQuality = 'high';
 
     switch (ori) {
       case 2: // Flip horizontal
-        outCtx.translate(width, 0);
+        outCtx.translate(w, 0);
         outCtx.scale(-1, 1);
         break;
       case 3: // Rotate 180
-        outCtx.translate(width, height);
+        outCtx.translate(w, h);
         outCtx.rotate(Math.PI);
         break;
       case 4: // Flip vertical
-        outCtx.translate(0, height);
+        outCtx.translate(0, h);
         outCtx.scale(1, -1);
         break;
       case 5: // Transpose (rotate 90 CW + flip X)
@@ -508,16 +664,16 @@
         break;
       case 6: // Rotate 90 CW
         outCtx.rotate(0.5 * Math.PI);
-        outCtx.translate(0, -height);
+        outCtx.translate(0, -h);
         break;
       case 7: // Transverse (rotate 270 CW + flip X)
         outCtx.rotate(-0.5 * Math.PI);
-        outCtx.translate(-width, height);
+        outCtx.translate(-w, h);
         outCtx.scale(1, -1);
         break;
       case 8: // Rotate 270 CW (90 CCW)
         outCtx.rotate(-0.5 * Math.PI);
-        outCtx.translate(-width, 0);
+        outCtx.translate(-w, 0);
         break;
       default:
         break;
@@ -542,8 +698,8 @@
   }
 
   /**
-   * Converts a UTIF decoded IFD to 8-bit RGBA, with accurate 16-bit -> 8-bit scaling
-   * for both little-endian ("II") and big-endian ("MM") 16-bit RGB/RGBA/Grayscale TIFFs.
+   * Converts a UTIF decoded IFD to tight 8-bit RGBA, with accurate 16-bit -> 8-bit scaling,
+   * planar-to-interleaved conversion, grayscale polarity, and strict stride/bounds validation.
    */
   function tiffIfdToRgba8(UTIF, page, isBigEndian) {
     const w = page.width;
@@ -553,48 +709,37 @@
     const bpsArr = page.t258 || [8];
     const bps = bpsArr[0] || 8;
     const samples = bpsArr.length;
+    const planarConfig = page.t284 ? page.t284[0] : 1; // 1 = chunky, 2 = planar
     const data = page.data;
 
     if (bps === 16 && data && (intp === 0 || intp === 1 || intp === 2)) {
       const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-      const out = new Uint8ClampedArray(area * 4);
+      const count16 = Math.floor(data.byteLength / 2);
+      const u16 = new Uint16Array(count16);
       const le = !isBigEndian;
-
-      if (intp === 0 || intp === 1) {
-        // 16-bit Grayscale (WhiteIsZero or BlackIsZero)
-        for (let i = 0; i < area; i += 1) {
-          const v16 = view.getUint16(i * 2, le);
-          let v8 = Math.round(v16 / 257);
-          if (intp === 0) v8 = 255 - v8;
-          const qi = i << 2;
-          out[qi] = v8;
-          out[qi + 1] = v8;
-          out[qi + 2] = v8;
-          out[qi + 3] = 255;
-        }
-        return out;
+      for (let i = 0; i < count16; i += 1) {
+        u16[i] = view.getUint16(i * 2, le);
       }
+      return normalizeToRgba8Buffer(u16, w, h, {
+        channels: intp === 0 || intp === 1 ? (samples >= 2 ? 2 : 1) : Math.max(3, Math.min(4, samples)),
+        planar: planarConfig === 2,
+        invertGray: intp === 0
+      });
+    }
 
-      if (intp === 2 && (samples === 3 || samples === 4)) {
-        // 16-bit RGB or RGBA -> 8-bit RGB/RGBA
-        const stride = samples * 2;
-        for (let i = 0; i < area; i += 1) {
-          const byteIdx = i * stride;
-          const r = Math.round(view.getUint16(byteIdx, le) / 257);
-          const g = Math.round(view.getUint16(byteIdx + 2, le) / 257);
-          const b = Math.round(view.getUint16(byteIdx + 4, le) / 257);
-          const a = samples === 4 ? Math.round(view.getUint16(byteIdx + 6, le) / 257) : 255;
-          const qi = i << 2;
-          out[qi] = r;
-          out[qi + 1] = g;
-          out[qi + 2] = b;
-          out[qi + 3] = a;
-        }
-        return out;
+    if (bps === 8 && data && (intp === 0 || intp === 1 || intp === 2) && (planarConfig === 2 || samples < 4)) {
+      const ch = intp === 0 || intp === 1 ? (samples >= 2 ? 2 : 1) : Math.max(3, Math.min(4, samples));
+      if (data.length >= area * ch) {
+        return normalizeToRgba8Buffer(data, w, h, {
+          channels: ch,
+          planar: planarConfig === 2,
+          invertGray: intp === 0
+        });
       }
     }
 
-    return new Uint8ClampedArray(UTIF.toRGBA8(page));
+    const utifRgba = UTIF.toRGBA8(page);
+    return normalizeToRgba8Buffer(utifRgba, w, h, { channels: 4 });
   }
 
   async function decodeTiffBlobToImage(blob) {
@@ -1029,8 +1174,9 @@
     if (ori <= 1 || ori > 8) {
       return Promise.resolve({ img, objectUrl });
     }
-    const w = img.naturalWidth;
-    const h = img.naturalHeight;
+    const dims = getImageDimensions(img);
+    const w = dims.width;
+    const h = dims.height;
     const swapDims = ori >= 5 && ori <= 8;
     const outCanvas = document.createElement('canvas');
     outCanvas.width = swapDims ? h : w;
@@ -1041,6 +1187,8 @@
       outCanvas.height = 0;
       return Promise.resolve({ img, objectUrl });
     }
+    outCtx.imageSmoothingEnabled = true;
+    outCtx.imageSmoothingQuality = 'high';
 
     switch (ori) {
       case 2:
@@ -1253,9 +1401,13 @@
         const jpegBlob = new Blob([jpegSlice], { type: 'image/jpeg' });
         try {
           const decoded = await decodeNativeBlobToImage(jpegBlob);
-          if (decoded.img.naturalWidth < 120 || decoded.img.naturalHeight < 120) {
+          const decDims = getImageDimensions(decoded.img);
+          if (decDims.width < 120 || decDims.height < 120) {
             URL.revokeObjectURL(decoded.objectUrl);
-            try { decoded.img.src = ''; } catch (_) {}
+            try {
+              if (typeof decoded.img.close === 'function') decoded.img.close();
+              else decoded.img.src = '';
+            } catch (_) {}
             continue;
           }
           // Apply RAW container orientation when the embedded JPEG omitted EXIF Orientation
@@ -1391,7 +1543,19 @@
         if (!thumb || !thumb.data || !thumb.data.length) {
           throw new Error('No embedded preview found in RAW file.');
         }
-        const thumbBlob = new Blob([thumb.data], { type: 'image/jpeg' });
+        const u8Thumb = thumb.data instanceof Uint8Array
+          ? thumb.data
+          : new Uint8Array(thumb.data.buffer || thumb.data);
+        const looksLikeJpeg = u8Thumb.length >= 3 && u8Thumb[0] === 0xff && u8Thumb[1] === 0xd8 && u8Thumb[2] === 0xff;
+        if (!looksLikeJpeg && thumb.width > 0 && thumb.height > 0) {
+          const thumbRgba = normalizeToRgba8Buffer(thumb.data, thumb.width, thumb.height, {
+            channels: thumb.colors || 3
+          });
+          thumb.data = null;
+          const thumbCanvas = drawRgbaWithOrientationToCanvas(thumbRgba, thumb.width, thumb.height, 1);
+          return await canvasToRuntimeImage(thumbCanvas);
+        }
+        const thumbBlob = new Blob([u8Thumb], { type: 'image/jpeg' });
         thumb.data = null;
         return await decodeNativeBlobToImage(thumbBlob);
       }
@@ -1428,34 +1592,12 @@
       const w = rawImage.width;
       const h = rawImage.height;
       const colors = rawImage.colors || 3;
-      const src = rawImage.data;
-      const is16Bit = src instanceof Uint16Array;
-      const pixelCount = w * h;
-      let rgba = new Uint8ClampedArray(pixelCount * 4);
-
-      if (colors === 4) {
-        for (let i = 0; i < pixelCount * 4; i += 1) {
-          rgba[i] = is16Bit ? src[i] >> 8 : src[i];
-        }
-      } else if (colors === 1) {
-        for (let i = 0; i < pixelCount; i += 1) {
-          const v = is16Bit ? src[i] >> 8 : src[i];
-          const di = i * 4;
-          rgba[di] = v;
-          rgba[di + 1] = v;
-          rgba[di + 2] = v;
-          rgba[di + 3] = 255;
-        }
-      } else {
-        for (let i = 0; i < pixelCount; i += 1) {
-          const si = i * colors;
-          const di = i * 4;
-          rgba[di] = is16Bit ? src[si] >> 8 : src[si];
-          rgba[di + 1] = is16Bit ? src[si + 1] >> 8 : src[si + 1];
-          rgba[di + 2] = is16Bit ? src[si + 2] >> 8 : src[si + 2];
-          rgba[di + 3] = 255;
-        }
-      }
+      // Validate dimensions, channel count, bit depth, and stride via unified RGBA8 normalizer
+      let rgba = normalizeToRgba8Buffer(rawImage.data, w, h, {
+        channels: colors,
+        rowStride: rawImage.rowStride || 0,
+        planar: Boolean(rawImage.planar)
+      });
       rawImage.data = null;
 
       const outCanvas = document.createElement('canvas');
@@ -1467,6 +1609,8 @@
         outCanvas.height = 0;
         throw new Error('2D canvas unavailable for RAW rendering.');
       }
+      outCtx.imageSmoothingEnabled = true;
+      outCtx.imageSmoothingQuality = 'high';
       outCtx.putImageData(new ImageData(rgba, w, h), 0, 0);
       rgba = null;
 
@@ -1563,6 +1707,22 @@
     const detected = normalizeFormatName(hint && hint.format) ||
       (await detectFormatFromBlob(blob, hint && hint.fileName));
 
+    const NATIVE_BROWSER_FORMATS = new Set(['jpeg', 'png', 'webp', 'avif', 'gif']);
+
+    // Normal browser formats (JPEG, PNG, WebP, AVIF, GIF) ALWAYS decode natively via
+    // createImageBitmap(..., { imageOrientation: 'from-image' }) — never via custom decoders.
+    if (NATIVE_BROWSER_FORMATS.has(detected)) {
+      try {
+        const decoded = await decodeNativeBlobToImage(blob);
+        return { ...decoded, format: detected };
+      } catch (nativeErr) {
+        if (detected === 'avif') {
+          throw new Error('AVIF decoding is not supported by this browser.');
+        }
+        throw nativeErr;
+      }
+    }
+
     if (isRawFormat(detected)) {
       // Used by Library thumbnails, Backup Restore thumbnail refresh, or single-call fallbacks
       try {
@@ -1578,55 +1738,114 @@
           fileName: hint && hint.fileName
         });
         if (embedded) {
-          return { ...embedded, format: detected, previewOnly: true };
+          return {
+            ...embedded,
+            format: detected,
+            previewOnly: true,
+            fallbackNotice: 'Opened embedded RAW preview (full RAW decoder unavailable).'
+          };
         }
         throw rawErr;
       }
     }
 
     if (detected === 'psd') {
-      const decoded = await decodePsdBlobToImage(blob);
-      return { ...decoded, format: 'psd' };
+      try {
+        const decoded = await decodePsdBlobToImage(blob);
+        return { ...decoded, format: 'psd' };
+      } catch (psdErr) {
+        const embedded = await extractEmbeddedRawPreview(blob, {
+          format: 'psd',
+          fileName: hint && hint.fileName
+        }).catch(() => null);
+        if (embedded) {
+          return {
+            ...embedded,
+            format: 'psd',
+            previewOnly: true,
+            fallbackNotice: 'Opened embedded PSD preview (full PSD layers could not be decoded).'
+          };
+        }
+        throw psdErr;
+      }
     }
 
     if (detected === 'tiff') {
-      const decoded = await decodeTiffBlobToImage(blob);
-      return { ...decoded, format: 'tiff' };
+      try {
+        const decoded = await decodeTiffBlobToImage(blob);
+        return { ...decoded, format: 'tiff' };
+      } catch (tiffErr) {
+        try {
+          const nativeFallback = await decodeNativeBlobToImage(blob);
+          return {
+            ...nativeFallback,
+            format: 'tiff',
+            previewOnly: true,
+            fallbackNotice: 'Opened TIFF with browser fallback decoder.'
+          };
+        } catch (_) {
+          const embedded = await extractEmbeddedRawPreview(blob, {
+            format: 'tiff',
+            fileName: hint && hint.fileName
+          }).catch(() => null);
+          if (embedded) {
+            return {
+              ...embedded,
+              format: 'tiff',
+              previewOnly: true,
+              fallbackNotice: 'Opened embedded preview for TIFF file.'
+            };
+          }
+          throw tiffErr;
+        }
+      }
     }
 
     if (detected === 'heic') {
-      const decoded = await decodeHeicBlobToImage(blob);
-      return { ...decoded, format: 'heic' };
+      try {
+        const decoded = await decodeHeicBlobToImage(blob);
+        return { ...decoded, format: 'heic' };
+      } catch (heicErr) {
+        const embedded = await extractEmbeddedRawPreview(blob, {
+          format: 'heic',
+          fileName: hint && hint.fileName
+        }).catch(() => null);
+        if (embedded) {
+          return {
+            ...embedded,
+            format: 'heic',
+            previewOnly: true,
+            fallbackNotice: 'Opened embedded preview for HEIC file.'
+          };
+        }
+        throw heicErr;
+      }
     }
 
-    // Native decode for JPEG, PNG, WebP, AVIF (or unknown image types)
+    // Unknown container format: try native browser decoding first, then custom decoders
     try {
       const decoded = await decodeNativeBlobToImage(blob);
       return { ...decoded, format: detected || normalizeFormatName(blob.type) || 'jpeg' };
     } catch (nativeErr) {
-      // Defensive fallback: if header wasn't caught earlier, retry PSD, TIFF, or HEIC
       if (!detected) {
         try {
           const psdAttempt = await decodePsdBlobToImage(blob);
-          return { ...psdAttempt, format: 'psd' };
+          return { ...psdAttempt, format: 'psd', fallbackNotice: 'Opened file using PSD decoder fallback.' };
         } catch (_) {
           // ignore
         }
         try {
           const tiffAttempt = await decodeTiffBlobToImage(blob);
-          return { ...tiffAttempt, format: 'tiff' };
+          return { ...tiffAttempt, format: 'tiff', fallbackNotice: 'Opened file using TIFF decoder fallback.' };
         } catch (_) {
           // ignore
         }
         try {
           const heicAttempt = await decodeHeicBlobToImage(blob);
-          return { ...heicAttempt, format: 'heic' };
+          return { ...heicAttempt, format: 'heic', fallbackNotice: 'Opened file using HEIC decoder fallback.' };
         } catch (_) {
           // ignore
         }
-      }
-      if (detected === 'avif') {
-        throw new Error('AVIF decoding is not supported by this browser.');
       }
       throw nativeErr;
     }

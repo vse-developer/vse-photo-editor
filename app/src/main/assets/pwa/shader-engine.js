@@ -1717,13 +1717,21 @@
 
     initWebGL() {
       try {
-        const gl = this.glCanvas.getContext('webgl', {
+        const ctxAttrs = {
           alpha: true,
           antialias: false,
           depth: false,
           stencil: false,
           preserveDrawingBuffer: true
-        });
+        };
+        // Prefer WebGL2 so non-power-of-two textures get hardware LINEAR_MIPMAP_LINEAR filtering;
+        // existing GLSL ES 1.00 shaders remain 100% compatible in WebGL2.
+        let gl = this.glCanvas.getContext('webgl2', ctxAttrs);
+        this.isWebGL2 = Boolean(gl);
+        if (!gl) {
+          gl = this.glCanvas.getContext('webgl', ctxAttrs);
+          this.isWebGL2 = false;
+        }
         if (!gl) return;
 
         const vs = this.compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER_SOURCE);
@@ -1766,6 +1774,9 @@
         const texLoc = gl.getAttribLocation(program, 'aTexCoord');
         gl.enableVertexAttribArray(texLoc);
         gl.vertexAttribPointer(texLoc, 2, gl.FLOAT, false, stride, 2 * Float32Array.BYTES_PER_ELEMENT);
+
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
 
         const texture = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -2078,6 +2089,32 @@
       );
     }
 
+    canUseMipmapsForSize(width, height) {
+      if (!(width > 0 && height > 0)) return false;
+      if (this.isWebGL2) return true;
+      const isPot = (n) => (n & (n - 1)) === 0;
+      return isPot(width) && isPot(height);
+    }
+
+    /**
+     * Enforces smooth LINEAR (plus LINEAR_MIPMAP_LINEAR when valid) filtering
+     * and CLAMP_TO_EDGE wrapping on photo textures—never gl.NEAREST.
+     */
+    configurePhotoTextureSampling(tex, width, height, generateMips = true) {
+      const gl = this.gl;
+      if (!gl || !tex) return;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      if (generateMips && this.canUseMipmapsForSize(width, height)) {
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      } else {
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      }
+    }
+
     /**
      * Allocates or resizes an offscreen RGBA framebuffer + LINEAR-filtered texture.
      */
@@ -2103,6 +2140,8 @@
       if (slot.width !== w || slot.height !== h) {
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, slot.tex);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
         slot.width = w;
         slot.height = h;
@@ -2200,16 +2239,35 @@
         Math.abs(tileRect[2] - 1) > 1e-5 ||
         Math.abs(tileRect[3] - 1) > 1e-5;
 
-      // Upload image/canvas texture when source or dirty ROI content changes
+      // Upload image/canvas/pixel texture when source or dirty ROI content changes.
+      // Always enforce straight alpha, top-to-bottom flip for DOM/top-left sources,
+      // byte alignment = 1, and smooth LINEAR / mipmap filtering.
       if (
         (options && options.sourceDirty) ||
         this.uploadedSource !== source ||
         this.uploadedWidth !== width ||
         this.uploadedHeight !== height
       ) {
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+
+        if (source && ArrayBuffer.isView(source.data)) {
+          const rgba = normalizeToRgba8(source.data, width, height, {
+            channels: source.channels || 4,
+            rowStride: source.rowStride || 0,
+            planar: Boolean(source.planar),
+            invertGray: Boolean(source.invertGray)
+          });
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+        } else if (typeof ImageData !== 'undefined' && source instanceof ImageData) {
+          const rgba = new Uint8Array(source.data.buffer, source.data.byteOffset, source.data.byteLength);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, source.width, source.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+        } else {
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+        }
+
+        this.configurePhotoTextureSampling(this.texture, width, height, true);
         this.uploadedSource = source;
         this.uploadedWidth = width;
         this.uploadedHeight = height;
@@ -2319,9 +2377,11 @@
             this.uploadedOverviewWidth !== ovW ||
             this.uploadedOverviewHeight !== ovH
           ) {
+            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
             gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-            gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+            gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, overviewSource);
+            this.configurePhotoTextureSampling(this.overviewTexture, ovW, ovH, true);
             this.uploadedOverviewSource = overviewSource;
             this.uploadedOverviewWidth = ovW;
             this.uploadedOverviewHeight = ovH;
@@ -2512,6 +2572,7 @@
       const gl = this.gl;
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, this.brushAtlasTexture);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
       gl.texImage2D(
@@ -2525,7 +2586,6 @@
         gl.UNSIGNED_BYTE,
         buf
       );
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
 
       this.brushAtlasWidth = atlasW;
       this.brushAtlasHeight = atlasH;
@@ -2565,7 +2625,9 @@
 
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, this.curveLutTexture);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
       gl.texImage2D(
         gl.TEXTURE_2D,
         0,
@@ -3508,5 +3570,130 @@
     buildCurveLut
   };
 
+  /**
+   * Normalizes arbitrary pixel buffers (8-bit, 16-bit, Float32, 1-ch grayscale,
+   * 2-ch gray+alpha, 3-ch RGB, 4-ch RGBA, planar or padded row stride) into a
+   * tight 8-bit RGBA Uint8ClampedArray of length `width * height * 4`.
+   */
+  function normalizeToRgba8(src, width, height, options = {}) {
+    const w = Math.max(0, width | 0);
+    const h = Math.max(0, height | 0);
+    if (!w || !h || !src || typeof src.length !== 'number') {
+      throw new Error('Decoded pixel buffer has invalid dimensions or empty data.');
+    }
+    const totalPixels = w * h;
+    const channels = Math.max(1, Number(options.channels) || 4);
+    const planar = Boolean(options.planar);
+    const invertGray = Boolean(options.invertGray);
+    const ctorName = src && src.constructor ? src.constructor.name : '';
+    const is16Bit =
+      src instanceof Uint16Array ||
+      ctorName === 'Uint16Array' ||
+      Boolean(options.is16Bit);
+    const isFloat =
+      src instanceof Float32Array ||
+      src instanceof Float64Array ||
+      ctorName === 'Float32Array' ||
+      ctorName === 'Float64Array';
+    const isU8Clamped = src instanceof Uint8ClampedArray || ctorName === 'Uint8ClampedArray';
+
+    const toByte = (val) => {
+      if (isFloat) {
+        return Math.max(0, Math.min(255, Math.round(val * 255)));
+      }
+      if (is16Bit) {
+        return Math.max(0, Math.min(255, Math.round(val / 257)));
+      }
+      return Math.max(0, Math.min(255, val | 0));
+    };
+
+    const rowStride = options.rowStride && options.rowStride >= w * channels
+      ? options.rowStride
+      : w * channels;
+
+    if (
+      !planar &&
+      channels === 4 &&
+      !is16Bit &&
+      !isFloat &&
+      rowStride === w * 4 &&
+      src.length >= totalPixels * 4 &&
+      isU8Clamped
+    ) {
+      return src.length === totalPixels * 4 ? src : src.subarray(0, totalPixels * 4);
+    }
+
+    const expectedLen = planar ? totalPixels * channels : (h - 1) * rowStride + w * channels;
+    if (src.length < expectedLen) {
+      throw new Error(
+        `Decoded pixel buffer truncated (got ${src.length} elements, expected ${expectedLen} for ${w}x${h}x${channels}).`
+      );
+    }
+
+    const out = new Uint8ClampedArray(totalPixels * 4);
+    if (planar) {
+      for (let i = 0; i < totalPixels; i += 1) {
+        const di = i << 2;
+        if (channels === 1) {
+          let v = toByte(src[i]);
+          if (invertGray) v = 255 - v;
+          out[di] = v;
+          out[di + 1] = v;
+          out[di + 2] = v;
+          out[di + 3] = 255;
+        } else if (channels === 2) {
+          let v = toByte(src[i]);
+          if (invertGray) v = 255 - v;
+          out[di] = v;
+          out[di + 1] = v;
+          out[di + 2] = v;
+          out[di + 3] = toByte(src[totalPixels + i]);
+        } else {
+          out[di] = toByte(src[i]);
+          out[di + 1] = toByte(src[totalPixels + i]);
+          out[di + 2] = toByte(src[totalPixels * 2 + i]);
+          out[di + 3] = channels >= 4 ? toByte(src[totalPixels * 3 + i]) : 255;
+        }
+      }
+      return out;
+    }
+
+    for (let y = 0; y < h; y += 1) {
+      const rowBase = y * rowStride;
+      const dstRowBase = y * w * 4;
+      for (let x = 0; x < w; x += 1) {
+        const si = rowBase + x * channels;
+        const di = dstRowBase + (x << 2);
+        if (channels === 1) {
+          let v = toByte(src[si]);
+          if (invertGray) v = 255 - v;
+          out[di] = v;
+          out[di + 1] = v;
+          out[di + 2] = v;
+          out[di + 3] = 255;
+        } else if (channels === 2) {
+          let v = toByte(src[si]);
+          if (invertGray) v = 255 - v;
+          out[di] = v;
+          out[di + 1] = v;
+          out[di + 2] = v;
+          out[di + 3] = toByte(src[si + 1]);
+        } else if (channels === 3) {
+          out[di] = toByte(src[si]);
+          out[di + 1] = toByte(src[si + 1]);
+          out[di + 2] = toByte(src[si + 2]);
+          out[di + 3] = 255;
+        } else {
+          out[di] = toByte(src[si]);
+          out[di + 1] = toByte(src[si + 1]);
+          out[di + 2] = toByte(src[si + 2]);
+          out[di + 3] = toByte(src[si + 3]);
+        }
+      }
+    }
+    return out;
+  }
+
+  AdjustmentEngine.normalizeToRgba8 = normalizeToRgba8;
   global.VseAdjustmentEngine = AdjustmentEngine;
 })(window);

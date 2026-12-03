@@ -3,7 +3,7 @@
  * Caches all core application shell assets for instant loading and full offline use.
  */
 
-const CACHE_NAME = 'vse-photo-editor-v29';
+const CACHE_NAME = 'vse-photo-editor-v30';
 
 // Resolve scope and fallback URLs relative to sw.js so subfolder hosting (e.g. /vse-photo-editor/) works seamlessly
 const SW_SCOPE_URL = new URL('./', self.location.href);

@@ -177,12 +177,131 @@ function cloneGradingState(grading) {
 }
 
 /**
- * Scales Detail spatial blur radii proportionally to the preview reference edge (<= 1280px)
+ * Computes the target preview long-edge in physical pixels:
+ * at least the editor stage CSS width * devicePixelRatio (min 1280 px reference),
+ * up to MAX_PREVIEW_DIMENSION (2048 px), and never above gl.MAX_TEXTURE_SIZE.
+ */
+function getTargetPreviewDimension() {
+  const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 4));
+  const stageCssW = Math.max(
+    (typeof canvasWrapperEl !== 'undefined' && canvasWrapperEl && canvasWrapperEl.clientWidth) || 0,
+    (typeof stageEl !== 'undefined' && stageEl && stageEl.clientWidth) || 0,
+    Math.max(320, (window.innerWidth || 360) - 24)
+  );
+  const physicalStageWidth = Math.ceil(stageCssW * dpr);
+  const engineMaxTex =
+    (typeof adjustmentEngine !== 'undefined' && adjustmentEngine && adjustmentEngine.maxTextureSize) ||
+    4096;
+  return Math.max(
+    1,
+    Math.min(
+      engineMaxTex,
+      MAX_PREVIEW_DIMENSION,
+      Math.max(DEFAULT_PREVIEW_REFERENCE_EDGE, physicalStageWidth)
+    )
+  );
+}
+
+function getSourceWidth(src) {
+  return (src && (src.naturalWidth || src.width)) || 0;
+}
+
+function getSourceHeight(src) {
+  return (src && (src.naturalHeight || src.height)) || 0;
+}
+
+function disposeDecodedSource(src) {
+  if (!src) return;
+  try {
+    if (typeof src.close === 'function') {
+      src.close();
+      return;
+    }
+    src.onload = null;
+    src.onerror = null;
+    if ('src' in src) {
+      src.src = '';
+    }
+  } catch (_) {
+    // ignore cleanup error
+  }
+}
+
+/**
+ * Downscales high-resolution sources in progressive 0.5x halving steps with high
+ * smoothing quality rather than one coarse jump, preventing blocky aliasing.
+ */
+function drawResampledStepwise(source, sx, sy, sw, sh, dstW, dstH, outCanvas, outCtx) {
+  const targetW = Math.max(1, Math.round(dstW));
+  const targetH = Math.max(1, Math.round(dstH));
+  if (outCanvas.width !== targetW || outCanvas.height !== targetH) {
+    outCanvas.width = targetW;
+    outCanvas.height = targetH;
+  }
+  outCtx.imageSmoothingEnabled = true;
+  outCtx.imageSmoothingQuality = 'high';
+  outCtx.clearRect(0, 0, targetW, targetH);
+
+  if (sw <= targetW * 2 && sh <= targetH * 2) {
+    outCtx.drawImage(source, sx, sy, sw, sh, 0, 0, targetW, targetH);
+    return;
+  }
+
+  let curW = Math.max(1, Math.round(sw));
+  let curH = Math.max(1, Math.round(sh));
+  const workCanvasA = document.createElement('canvas');
+  const workCanvasB = document.createElement('canvas');
+  let curSource = source;
+  let curSx = sx;
+  let curSy = sy;
+  let curSw = sw;
+  let curSh = sh;
+  let useA = true;
+
+  try {
+    while (curW * 0.5 > targetW || curH * 0.5 > targetH) {
+      const nextW = Math.max(targetW, Math.round(curW * 0.5));
+      const nextH = Math.max(targetH, Math.round(curH * 0.5));
+      if (nextW === curW && nextH === curH) break;
+
+      const stepCanvas = useA ? workCanvasA : workCanvasB;
+      stepCanvas.width = nextW;
+      stepCanvas.height = nextH;
+      const stepCtx = stepCanvas.getContext('2d');
+      if (!stepCtx) break;
+      stepCtx.imageSmoothingEnabled = true;
+      stepCtx.imageSmoothingQuality = 'high';
+      stepCtx.clearRect(0, 0, nextW, nextH);
+      stepCtx.drawImage(curSource, curSx, curSy, curSw, curSh, 0, 0, nextW, nextH);
+
+      curSource = stepCanvas;
+      curSx = 0;
+      curSy = 0;
+      curSw = nextW;
+      curSh = nextH;
+      curW = nextW;
+      curH = nextH;
+      useA = !useA;
+    }
+    outCtx.drawImage(curSource, curSx, curSy, curSw, curSh, 0, 0, targetW, targetH);
+  } finally {
+    workCanvasA.width = 0;
+    workCanvasA.height = 0;
+    workCanvasB.width = 0;
+    workCanvasB.height = 0;
+  }
+}
+
+/**
+ * Scales Detail spatial blur radii proportionally to the active preview reference edge
  * so full-resolution exports match what the user saw while editing.
  */
 function computeDetailRadiusScale(srcW, srcH) {
   const srcLongEdge = Math.max(srcW || 1, srcH || 1);
-  const previewRefEdge = Math.min(srcLongEdge, MAX_PREVIEW_DIMENSION);
+  const activePreviewLong = previewSourceCanvas.width && previewSourceCanvas.height
+    ? Math.max(previewSourceCanvas.width, previewSourceCanvas.height)
+    : getTargetPreviewDimension();
+  const previewRefEdge = Math.min(srcLongEdge, Math.max(1, activePreviewLong));
   return srcLongEdge / Math.max(1, previewRefEdge);
 }
 
@@ -574,10 +693,10 @@ const CROP_FLIP_PAIRS = {
   '9:16': '16:9'
 };
 
-// Cap editing preview at 1280px (<= 1500px max) so 12MP+ photos and large PSDs
-// drag smoothly on mobile; full resolution is still used on Export.
-const MAX_PREVIEW_DIMENSION = 1280;
-const MAX_PSD_PREVIEW_THRESHOLD = 1500;
+// Main editing preview targets screen CSS width * DPR (min 1280px, up to 2048px and <= MAX_TEXTURE_SIZE).
+const DEFAULT_PREVIEW_REFERENCE_EDGE = 1280;
+const MAX_PREVIEW_DIMENSION = 2048;
+const MAX_PSD_PREVIEW_THRESHOLD = 2048;
 const MAX_SAFE_PSD_PIXELS = 50000000;
 const PSD_SAFE_MAX_EDGE = 4096;
 const LIBRARY_THUMB_SIZE = 300;
@@ -660,13 +779,16 @@ const menuSettingsBtn = document.getElementById('menu-settings');
 const exportBtn = document.getElementById('export-btn');
 
 const compareBtn = document.getElementById('compare-btn');
+const showOriginalBtn = document.getElementById('show-original-btn');
 const resetBtn = document.getElementById('reset-btn');
 const autosaveIndicatorEl = document.getElementById('autosave-indicator');
+const stageEl = document.getElementById('stage');
 const canvasWrapperEl = document.getElementById('canvas-wrapper');
 const editorCanvas = document.getElementById('editor-canvas');
 const editorCtx = editorCanvas.getContext('2d');
 const zoomDetailCanvas = document.getElementById('zoom-detail-canvas');
 const zoomDetailCtx = zoomDetailCanvas ? zoomDetailCanvas.getContext('2d') : null;
+const originalCompareImgEl = document.getElementById('original-compare-img');
 const cropOverlayEl = document.getElementById('crop-overlay');
 const cropShadeBoxEl = document.getElementById('crop-shade-box');
 const cropBoxEl = document.getElementById('crop-box');
@@ -959,13 +1081,15 @@ let spotDefaultOpacity = 100;
 let spotDefaultMode = 'heal';
 let previewSourcePixelsCache = null;
 let isComparingOriginal = false;
+let isShowingOriginalImg = false;
+let activeOriginalFileUrl = null;
 
 // Custom zoom & pan state (view-only: never modifies editState or Undo/Redo history)
 const ZOOM_SLIDER_MIN_PCT = 10;
 const ZOOM_SLIDER_MAX_PCT = 800;
 const ZOOM_INPUT_MIN_PCT = 5;
 const ZOOM_INPUT_MAX_PCT = 1600;
-const ZOOM_DETAIL_MAX_DIM = 1280;
+const ZOOM_DETAIL_MAX_DIM = 2048;
 let zoomMode = 'fit'; // 'fit' | 'fill' | 'custom'
 let zoomScale = 1; // 1.0 = 100% (1 full photo pixel = 1 screen CSS pixel)
 let zoomPanX = 0;
@@ -2051,7 +2175,7 @@ async function decodeImageBlob(blob, hint) {
         // Ignore decode() rejection if onload already produced valid dimensions
       }
     }
-    if (!img.naturalWidth || !img.naturalHeight) {
+    if (!getSourceWidth(img) || !getSourceHeight(img)) {
       throw new Error('Loaded image has invalid dimensions.');
     }
     return { img, objectUrl, format: '' };
@@ -2271,13 +2395,15 @@ async function persistNewPhotoWithThumb(img, record, originalBlob, preCopiedBuff
   const thumbCanvas = document.createElement('canvas');
   let thumbnailBlob = null;
   try {
-    const longest = Math.max(img.naturalWidth, img.naturalHeight) || 1;
+    const srcW = getSourceWidth(img) || 1;
+    const srcH = getSourceHeight(img) || 1;
+    const longest = Math.max(srcW, srcH) || 1;
     const scale = longest > LIBRARY_THUMB_SIZE ? LIBRARY_THUMB_SIZE / longest : 1;
-    thumbCanvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
-    thumbCanvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const tw = Math.max(1, Math.round(srcW * scale));
+    const th = Math.max(1, Math.round(srcH * scale));
     const thumbCtx = thumbCanvas.getContext('2d');
     if (thumbCtx) {
-      thumbCtx.drawImage(img, 0, 0, thumbCanvas.width, thumbCanvas.height);
+      drawResampledStepwise(img, 0, 0, srcW, srcH, tw, th, thumbCanvas, thumbCtx);
     }
     thumbnailBlob = await createThumbnailBlob(thumbCanvas, LIBRARY_THUMB_SIZE);
   } finally {
@@ -2295,8 +2421,8 @@ async function persistNewPhotoWithThumb(img, record, originalBlob, preCopiedBuff
   record.mimeType = copied.mimeType;
   record.originalSize = copied.size;
   record.thumbnailBlob = thumbnailBlob;
-  record.width = img.naturalWidth;
-  record.height = img.naturalHeight;
+  record.width = getSourceWidth(img);
+  record.height = getSourceHeight(img);
 
   try {
     await storageDb.savePhoto({
@@ -2320,7 +2446,7 @@ async function persistNewPhotoWithThumb(img, record, originalBlob, preCopiedBuff
 function upgradeActiveRawPhoto(targetPhotoId, decodedRaw) {
   if (!activePhotoMeta || activePhotoMeta.id !== targetPhotoId) {
     URL.revokeObjectURL(decodedRaw.objectUrl);
-    try { decodedRaw.img.src = ''; } catch (_) {}
+    disposeDecodedSource(decodedRaw.img);
     return;
   }
 
@@ -2329,8 +2455,8 @@ function upgradeActiveRawPhoto(targetPhotoId, decodedRaw) {
 
   activeObjectUrl = decodedRaw.objectUrl;
   originalImage = decodedRaw.img;
-  activePhotoMeta.width = decodedRaw.img.naturalWidth;
-  activePhotoMeta.height = decodedRaw.img.naturalHeight;
+  activePhotoMeta.width = getSourceWidth(decodedRaw.img);
+  activePhotoMeta.height = getSourceHeight(decodedRaw.img);
   if (decodedRaw.cameraWhiteBalance) {
     activePhotoMeta.cameraWhiteBalance = decodedRaw.cameraWhiteBalance;
   }
@@ -2343,13 +2469,7 @@ function upgradeActiveRawPhoto(targetPhotoId, decodedRaw) {
   activePhotoMeta.rawPreviewOnly = false;
 
   if (prevImg && prevImg !== decodedRaw.img) {
-    try {
-      prevImg.onload = null;
-      prevImg.onerror = null;
-      prevImg.src = '';
-    } catch (_) {
-      // ignore
-    }
+    disposeDecodedSource(prevImg);
   }
   if (prevUrl && prevUrl !== decodedRaw.objectUrl) {
     URL.revokeObjectURL(prevUrl);
@@ -2526,7 +2646,7 @@ async function openRawPhotoPipeline(originalBlob, existingRecord, opts = {}) {
 
     if (abortController.signal.aborted) {
       URL.revokeObjectURL(decodedRaw.objectUrl);
-      try { decodedRaw.img.src = ''; } catch (_) {}
+      disposeDecodedSource(decodedRaw.img);
       return { cancelled: true, savedToDb };
     }
 
@@ -2534,8 +2654,8 @@ async function openRawPhotoPipeline(originalBlob, existingRecord, opts = {}) {
       upgradeActiveRawPhoto(workingRecord.id, decodedRaw);
     } else {
       workingRecord.cameraWhiteBalance = decodedRaw.cameraWhiteBalance || null;
-      workingRecord.rawFullWidth = decodedRaw.fullWidth || decodedRaw.img.naturalWidth * 2;
-      workingRecord.rawFullHeight = decodedRaw.fullHeight || decodedRaw.img.naturalHeight * 2;
+      workingRecord.rawFullWidth = decodedRaw.fullWidth || getSourceWidth(decodedRaw.img) * 2;
+      workingRecord.rawFullHeight = decodedRaw.fullHeight || getSourceHeight(decodedRaw.img) * 2;
       workingRecord.rawPreviewOnly = false;
       if (opts.saveInitialRecord && !savedToDb) {
         savedToDb = await persistNewPhotoWithThumb(decodedRaw.img, workingRecord, originalBlob);
@@ -2611,13 +2731,22 @@ async function loadBlobIntoEditor(originalBlob, record, opts = {}) {
     return openRawPhotoPipeline(originalBlob, record, opts);
   }
 
-  const { img, objectUrl, format } = await decodeImageBlob(originalBlob, hint);
+  const { img, objectUrl, format, fallbackNotice } = await decodeImageBlob(originalBlob, hint);
   if (record && !record.originalFormat && format) {
     record.originalFormat = format;
   }
+  const origFileUrl = (record && record.originalBlob instanceof Blob)
+    ? URL.createObjectURL(record.originalBlob)
+    : (originalBlob instanceof Blob ? URL.createObjectURL(originalBlob) : null);
   try {
-    applyLoadedPhotoToEditor(img, objectUrl, record);
+    applyLoadedPhotoToEditor(img, objectUrl, record, { originalFileUrl: origFileUrl });
+    if (fallbackNotice) {
+      showToast(fallbackNotice);
+    }
   } catch (err) {
+    if (origFileUrl && origFileUrl !== activeOriginalFileUrl) {
+      URL.revokeObjectURL(origFileUrl);
+    }
     if (activeObjectUrl !== objectUrl) {
       URL.revokeObjectURL(objectUrl);
     }
@@ -2628,9 +2757,18 @@ async function loadBlobIntoEditor(originalBlob, record, opts = {}) {
 
 async function loadDecodedImageIntoEditor(decodedImg, record) {
   const objectUrl = decodedImg._tempObjectUrl || URL.createObjectURL(record.originalBlob);
+  const origFileUrl = record && record.originalBlob instanceof Blob
+    ? URL.createObjectURL(record.originalBlob)
+    : null;
   try {
-    applyLoadedPhotoToEditor(decodedImg, objectUrl, record);
+    applyLoadedPhotoToEditor(decodedImg, objectUrl, record, { originalFileUrl: origFileUrl });
+    if (decodedImg._fallbackNotice) {
+      showToast(decodedImg._fallbackNotice);
+    }
   } catch (err) {
+    if (origFileUrl && origFileUrl !== activeOriginalFileUrl) {
+      URL.revokeObjectURL(origFileUrl);
+    }
     if (activeObjectUrl !== objectUrl) {
       URL.revokeObjectURL(objectUrl);
     }
@@ -2643,6 +2781,7 @@ async function decodeForImport(blob, hint) {
   const decoded = await decodeImageBlob(blob, hint);
   decoded.img._tempObjectUrl = decoded.objectUrl;
   decoded.img._detectedFormat = decoded.format || '';
+  decoded.img._fallbackNotice = decoded.fallbackNotice || '';
   return decoded.img;
 }
 
@@ -2662,15 +2801,32 @@ function releaseEditorResources(nextObjectUrlToKeep, options) {
   cancelScheduledHistogramUpdates();
   hideAutosaveIndicator();
   previewSourcePixelsCache = null;
+  isShowingOriginalImg = false;
+  if (showOriginalBtn) {
+    showOriginalBtn.classList.remove('is-active');
+    showOriginalBtn.setAttribute('aria-pressed', 'false');
+  }
+  if (originalCompareImgEl) {
+    originalCompareImgEl.classList.add('is-hidden');
+    originalCompareImgEl.removeAttribute('src');
+    originalCompareImgEl.style.width = '';
+    originalCompareImgEl.style.height = '';
+    originalCompareImgEl.style.transform = '';
+  }
+  if (editorCanvas) {
+    editorCanvas.classList.remove('is-hidden');
+  }
+  if (compareBadgeEl) {
+    compareBadgeEl.textContent = 'Original';
+    compareBadgeEl.classList.add('is-hidden');
+  }
+  if (activeOriginalFileUrl && activeOriginalFileUrl !== opts.keepOriginalFileUrl) {
+    URL.revokeObjectURL(activeOriginalFileUrl);
+    activeOriginalFileUrl = null;
+  }
 
   if (originalImage && (!nextObjectUrlToKeep || activeObjectUrl !== nextObjectUrlToKeep)) {
-    try {
-      originalImage.onload = null;
-      originalImage.onerror = null;
-      originalImage.src = '';
-    } catch (_) {
-      // ignore
-    }
+    disposeDecodedSource(originalImage);
   }
 
   if (activeObjectUrl && activeObjectUrl !== nextObjectUrlToKeep) {
@@ -2756,14 +2912,20 @@ function normalizePhotoSnapshotsList(rawSnapshots) {
   return list;
 }
 
-function applyLoadedPhotoToEditor(img, objectUrl, record) {
-  if (!img || !img.naturalWidth || !img.naturalHeight) {
+function applyLoadedPhotoToEditor(img, objectUrl, record, options = {}) {
+  const srcW = getSourceWidth(img);
+  const srcH = getSourceHeight(img);
+  if (!img || !srcW || !srcH) {
     throw new Error('Cannot open photo with empty dimensions.');
   }
 
+  const nextOrigFileUrl = options.originalFileUrl ||
+    (record && record.originalBlob instanceof Blob ? URL.createObjectURL(record.originalBlob) : null);
+
   // Free WebGL textures and old image backing buffers from the previous photo first
-  releaseEditorResources(objectUrl);
+  releaseEditorResources(objectUrl, { keepOriginalFileUrl: nextOrigFileUrl });
   activeObjectUrl = objectUrl;
+  activeOriginalFileUrl = nextOrigFileUrl;
 
   originalImage = img;
   activePhotoMeta = {
@@ -2771,8 +2933,8 @@ function applyLoadedPhotoToEditor(img, objectUrl, record) {
     name: (record && record.name) || 'Photo',
     originalFormat: (record && record.originalFormat) || img._detectedFormat || '',
     mimeType: (record && record.mimeType) || '',
-    width: img.naturalWidth,
-    height: img.naturalHeight,
+    width: srcW,
+    height: srcH,
     cameraWhiteBalance: (record && record.cameraWhiteBalance) || null,
     rawFullWidth: (record && record.rawFullWidth) || 0,
     rawFullHeight: (record && record.rawFullHeight) || 0,
@@ -2787,6 +2949,8 @@ function applyLoadedPhotoToEditor(img, objectUrl, record) {
   };
   setRawPreviewOnlyUI(activePhotoMeta.rawPreviewOnly);
 
+  // Reveal editor stage BEFORE measuring CSS stage width * DPR for previewSourceCanvas
+  showEditorScreen();
   buildDownscaledPreviewSource(img);
   buildPresetThumbSource(img);
 
@@ -2821,7 +2985,6 @@ function applyLoadedPhotoToEditor(img, objectUrl, record) {
   setControlsEnabled(true);
   renderSnapshotsList();
   renderHistoryList();
-  showEditorScreen();
   renderPreview();
   syncZoomControlsUI();
   updateDimensionsLabel();
@@ -2838,46 +3001,41 @@ function applyLoadedPhotoToEditor(img, objectUrl, record) {
     renderPresetCards();
   }
 
-  // Inform user when a large PSD (>1500px) uses a scaled preview for smooth editing
+  // Inform user when a large PSD uses a scaled preview for smooth editing
   if (
     activePhotoMeta.originalFormat === 'psd' &&
-    Math.max(img.naturalWidth, img.naturalHeight) > MAX_PSD_PREVIEW_THRESHOLD
+    Math.max(srcW, srcH) > MAX_PSD_PREVIEW_THRESHOLD
   ) {
     showToast('Large PSD preview scaled down (full size kept for export)');
   }
 }
 
 function buildDownscaledPreviewSource(img) {
-  const srcW = img.naturalWidth;
-  const srcH = img.naturalHeight;
+  const srcW = getSourceWidth(img);
+  const srcH = getSourceHeight(img);
   const longest = Math.max(srcW, srcH);
-  const scale = longest > MAX_PREVIEW_DIMENSION ? MAX_PREVIEW_DIMENSION / longest : 1;
+  const targetMaxDim = getTargetPreviewDimension();
+  const scale = longest > targetMaxDim ? targetMaxDim / longest : 1;
 
   const w = Math.max(1, Math.round(srcW * scale));
   const h = Math.max(1, Math.round(srcH * scale));
 
-  previewSourceCanvas.width = w;
-  previewSourceCanvas.height = h;
   if (!previewSourceCtx) {
     throw new Error('2D canvas context unavailable for preview.');
   }
-  previewSourceCtx.clearRect(0, 0, w, h);
-  previewSourceCtx.drawImage(img, 0, 0, w, h);
+  drawResampledStepwise(img, 0, 0, srcW, srcH, w, h, previewSourceCanvas, previewSourceCtx);
   previewSourcePixelsCache = null;
 }
 
 function buildPresetThumbSource(img) {
-  const srcW = img.naturalWidth;
-  const srcH = img.naturalHeight;
+  const srcW = getSourceWidth(img);
+  const srcH = getSourceHeight(img);
   const longest = Math.max(srcW, srcH) || 1;
   const scale = longest > PRESET_THUMB_SIZE ? PRESET_THUMB_SIZE / longest : 1;
   const w = Math.max(1, Math.round(srcW * scale));
   const h = Math.max(1, Math.round(srcH * scale));
 
-  presetThumbSourceCanvas.width = w;
-  presetThumbSourceCanvas.height = h;
-  presetThumbSourceCtx.clearRect(0, 0, w, h);
-  presetThumbSourceCtx.drawImage(img, 0, 0, w, h);
+  drawResampledStepwise(img, 0, 0, srcW, srcH, w, h, presetThumbSourceCanvas, presetThumbSourceCtx);
 }
 
 function hideAutosaveIndicator() {
@@ -3557,8 +3715,8 @@ function resolveCropTargetRatio(cropObj) {
   if (spec === 'original') {
     if (!originalImage) return null;
     const oriented = getOrientedDimensions(
-      originalImage.naturalWidth,
-      originalImage.naturalHeight,
+      getSourceWidth(originalImage),
+      getSourceHeight(originalImage),
       editState.rotation
     );
     return oriented.width / Math.max(1, oriented.height);
@@ -3588,8 +3746,8 @@ function fitCenteredCropForRatio(targetRatio) {
   }
 
   const oriented = getOrientedDimensions(
-    originalImage.naturalWidth,
-    originalImage.naturalHeight,
+    getSourceWidth(originalImage),
+    getSourceHeight(originalImage),
     editState.rotation
   );
   const frameRatio = oriented.width / Math.max(1, oriented.height);
@@ -3653,8 +3811,8 @@ function flipCropOrientation() {
   if (!originalImage) return;
   const currentAspect = editState.crop.aspect;
   const oriented = getOrientedDimensions(
-    originalImage.naturalWidth,
-    originalImage.naturalHeight,
+    getSourceWidth(originalImage),
+    getSourceHeight(originalImage),
     editState.rotation
   );
 
@@ -3757,15 +3915,27 @@ function cancelCropChanges() {
   }
 }
 
-function renderTransformedFrame(adjustedSource, srcW, srcH, targetCanvas, targetCtx, applyCropBounds, stateOverride) {
+function renderTransformedFrame(
+  adjustedSource,
+  srcW,
+  srcH,
+  targetCanvas,
+  targetCtx,
+  applyCropBounds,
+  stateOverride,
+  renderOptions
+) {
   const activeState = stateOverride || editState;
+  const opts = renderOptions || {};
   const oriented = getOrientedDimensions(srcW, srcH, activeState.rotation);
   const crop = applyCropBounds
     ? activeState.crop
     : { x: 0, y: 0, width: 1, height: 1 };
 
-  const outW = Math.max(1, Math.round(crop.width * oriented.width));
-  const outH = Math.max(1, Math.round(crop.height * oriented.height));
+  const croppedSrcW = Math.max(1, crop.width * oriented.width);
+  const croppedSrcH = Math.max(1, crop.height * oriented.height);
+  const outW = Math.max(1, Math.round(opts.targetOutW || croppedSrcW));
+  const outH = Math.max(1, Math.round(opts.targetOutH || croppedSrcH));
 
   if (targetCanvas.width !== outW || targetCanvas.height !== outH) {
     targetCanvas.width = outW;
@@ -3774,9 +3944,14 @@ function renderTransformedFrame(adjustedSource, srcW, srcH, targetCanvas, target
 
   const totalAngleRad = ((activeState.rotation + activeState.straighten) * Math.PI) / 180;
   const fillScale = computeStraightenScale(oriented.width, oriented.height, activeState.straighten);
+  const scaleX = outW / croppedSrcW;
+  const scaleY = outH / croppedSrcH;
 
   targetCtx.save();
+  targetCtx.imageSmoothingEnabled = true;
+  targetCtx.imageSmoothingQuality = 'high';
   targetCtx.clearRect(0, 0, outW, outH);
+  targetCtx.scale(scaleX, scaleY);
   targetCtx.translate(
     -crop.x * oriented.width + oriented.width / 2,
     -crop.y * oriented.height + oriented.height / 2
@@ -3785,6 +3960,50 @@ function renderTransformedFrame(adjustedSource, srcW, srcH, targetCanvas, target
   targetCtx.scale(fillScale, fillScale);
   targetCtx.drawImage(adjustedSource, -srcW / 2, -srcH / 2, srcW, srcH);
   targetCtx.restore();
+}
+
+/**
+ * Computes the backing pixel size for `#editor-canvas` from its displayed CSS size
+ * multiplied by `devicePixelRatio`, ensuring the canvas is never stretched from a tiny buffer.
+ */
+function computeEditorCanvasTargetSize(srcW, srcH, applyCropBounds) {
+  const oriented = getOrientedDimensions(srcW, srcH, editState.rotation);
+  const crop = applyCropBounds
+    ? (editState.crop || { x: 0, y: 0, width: 1, height: 1 })
+    : { x: 0, y: 0, width: 1, height: 1 };
+  const croppedW = Math.max(1, crop.width * oriented.width);
+  const croppedH = Math.max(1, crop.height * oriented.height);
+
+  const wrapW = Math.max(1, (canvasWrapperEl && canvasWrapperEl.clientWidth) || (stageEl && stageEl.clientWidth) || 320);
+  const wrapH = Math.max(1, (canvasWrapperEl && canvasWrapperEl.clientHeight) || (stageEl && stageEl.clientHeight) || 320);
+  const fitCssScale = Math.min(wrapW / croppedW, wrapH / croppedH);
+  const dispCssW = croppedW * fitCssScale;
+  const dispCssH = croppedH * fitCssScale;
+  const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 4));
+
+  const engineMaxTex = (adjustmentEngine && adjustmentEngine.maxTextureSize) || 4096;
+  const maxDim = Math.min(4096, engineMaxTex);
+
+  // Match displayed CSS dimensions * DPR (capped safely inside GPU canvas bounds;
+  // when zoomed beyond MAX_PREVIEW_DIMENSION, zoomDetailCanvas renders full-res tiles).
+  let cssW = dispCssW;
+  let cssH = dispCssH;
+  if (typeof zoomMode !== 'undefined' && zoomMode !== 'fit' && originalImage) {
+    const zoomedRect = getDisplayedCanvasRect();
+    if (zoomedRect.width > cssW && zoomedRect.height > cssH) {
+      cssW = zoomedRect.width;
+      cssH = zoomedRect.height;
+    }
+  }
+  const zoomMaxCap = zoomMode !== 'fit' ? Math.min(MAX_PREVIEW_DIMENSION, maxDim) : maxDim;
+  let targetW = Math.max(1, Math.round(cssW * dpr));
+  let targetH = Math.max(1, Math.round(cssH * dpr));
+  if (Math.max(targetW, targetH) > zoomMaxCap) {
+    const capScale = zoomMaxCap / Math.max(targetW, targetH);
+    targetW = Math.max(1, Math.round(targetW * capScale));
+    targetH = Math.max(1, Math.round(targetH * capScale));
+  }
+  return { targetOutW: targetW, targetOutH: targetH };
 }
 
 let lastRenderErrorAt = 0;
@@ -3810,21 +4029,44 @@ function renderPreview(options = {}) {
   }
 
   try {
-    const srcW = previewSourceCanvas.width;
-    const srcH = previewSourceCanvas.height;
-
-    if (isComparingOriginal) {
-      if (editorCanvas.width !== srcW || editorCanvas.height !== srcH) {
-        editorCanvas.width = srcW;
-        editorCanvas.height = srcH;
-      }
-      editorCtx.clearRect(0, 0, srcW, srcH);
-      editorCtx.drawImage(previewSourceCanvas, 0, 0, srcW, srcH);
+    // Keep the plain <img> view cleanly separated when "Show original" toggle is active
+    if (isShowingOriginalImg && originalCompareImgEl) {
+      editorCanvas.classList.add('is-hidden');
+      originalCompareImgEl.classList.remove('is-hidden');
       cropOverlayEl.classList.add('is-hidden');
       maskOverlayCanvas.classList.add('is-hidden');
       spotOverlayCanvas.classList.add('is-hidden');
       hideClippingOverlay();
       clearZoomDetailTile();
+      applyZoomTransform();
+      syncZoomControlsUI();
+      return;
+    }
+    if (originalCompareImgEl) {
+      originalCompareImgEl.classList.add('is-hidden');
+    }
+    editorCanvas.classList.remove('is-hidden');
+
+    const srcW = previewSourceCanvas.width;
+    const srcH = previewSourceCanvas.height;
+
+    if (isComparingOriginal) {
+      const targetSize = computeEditorCanvasTargetSize(srcW, srcH, false);
+      if (editorCanvas.width !== targetSize.targetOutW || editorCanvas.height !== targetSize.targetOutH) {
+        editorCanvas.width = targetSize.targetOutW;
+        editorCanvas.height = targetSize.targetOutH;
+      }
+      editorCtx.imageSmoothingEnabled = true;
+      editorCtx.imageSmoothingQuality = 'high';
+      editorCtx.clearRect(0, 0, targetSize.targetOutW, targetSize.targetOutH);
+      editorCtx.drawImage(previewSourceCanvas, 0, 0, targetSize.targetOutW, targetSize.targetOutH);
+      cropOverlayEl.classList.add('is-hidden');
+      maskOverlayCanvas.classList.add('is-hidden');
+      spotOverlayCanvas.classList.add('is-hidden');
+      hideClippingOverlay();
+      if (!isHighDetailTileNeeded()) {
+        clearZoomDetailTile();
+      }
       applyZoomTransform();
       syncZoomControlsUI();
       scheduleZoomDetailRender({ delayMs: 25 });
@@ -3860,13 +4102,16 @@ function renderPreview(options = {}) {
     );
 
     const shouldApplyCrop = activeTab !== 'crop';
+    const targetSize = computeEditorCanvasTargetSize(srcW, srcH, shouldApplyCrop);
     renderTransformedFrame(
       adjustedCanvas,
       srcW,
       srcH,
       editorCanvas,
       editorCtx,
-      shouldApplyCrop
+      shouldApplyCrop,
+      null,
+      targetSize
     );
 
     zoomDetailLastEditSignature = '';
@@ -3920,15 +4165,13 @@ function renderPreview(options = {}) {
  * (respecting active rotation and crop outside the Crop tab).
  */
 function getFramedFullDimensions() {
-  if (!originalImage || !originalImage.naturalWidth || !originalImage.naturalHeight) {
+  const origW = getSourceWidth(originalImage);
+  const origH = getSourceHeight(originalImage);
+  if (!originalImage || !origW || !origH) {
     return { width: 1, height: 1, uncroppedWidth: 1, uncroppedHeight: 1 };
   }
-  const oriented = getOrientedDimensions(
-    originalImage.naturalWidth,
-    originalImage.naturalHeight,
-    editState.rotation
-  );
-  const useCrop = activeTab !== 'crop' && !isComparingOriginal;
+  const oriented = getOrientedDimensions(origW, origH, editState.rotation);
+  const useCrop = activeTab !== 'crop' && !isComparingOriginal && !isShowingOriginalImg;
   if (!useCrop) {
     return {
       width: Math.max(1, oriented.width),
@@ -4153,17 +4396,23 @@ function positionZoomDetailCanvas() {
   zoomDetailCanvas.classList.remove('is-hidden');
 }
 
+function getEffectiveZoomDetailMaxDim(wrapW, wrapH, dpr) {
+  const engineMaxTex = (adjustmentEngine && adjustmentEngine.maxTextureSize) || 4096;
+  const physicalEdge = Math.ceil(Math.max(wrapW || 360, wrapH || 360) * (dpr || 1) * 1.25);
+  return Math.max(1280, Math.min(engineMaxTex, ZOOM_DETAIL_MAX_DIM, Math.max(2048, physicalEdge)));
+}
+
 function isHighDetailTileNeeded() {
-  if (!originalImage || !previewSourceCanvas.width || zoomMode === 'fit') return false;
-  const origW = originalImage.naturalWidth || 0;
-  const origH = originalImage.naturalHeight || 0;
+  if (!originalImage || !previewSourceCanvas.width || isShowingOriginalImg) return false;
+  const origW = getSourceWidth(originalImage);
+  const origH = getSourceHeight(originalImage);
   if (Math.max(origW, origH) <= Math.max(previewSourceCanvas.width, previewSourceCanvas.height) + 16) {
     return false;
   }
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
   const previewRatio = previewSourceCanvas.width / Math.max(1, origW);
   const effectiveRatio = Math.min(1.0, getEffectiveZoomScale() * dpr);
-  return effectiveRatio > previewRatio * 1.15;
+  return effectiveRatio > previewRatio * 1.08;
 }
 
 function scheduleZoomDetailRender(options = {}) {
@@ -4172,7 +4421,21 @@ function scheduleZoomDetailRender(options = {}) {
     zoomDetailRenderTimerId = null;
   }
   if (!isHighDetailTileNeeded() || cropDragState || maskDragState || spotDragState) {
-    if (!isHighDetailTileNeeded()) clearZoomDetailTile();
+    if (!isHighDetailTileNeeded()) {
+      clearZoomDetailTile();
+      // If preview already covers original pixels cleanly (medium/small photo) but editorCanvas
+      // was sized for Fit CSS*DPR and is now zoomed larger, re-render editorCanvas up to CSS*DPR.
+      if (originalImage && editorCanvas && previewSourceCanvas.width && !isShowingOriginalImg && zoomMode !== 'fit') {
+        const targetSize = computeEditorCanvasTargetSize(
+          previewSourceCanvas.width,
+          previewSourceCanvas.height,
+          activeTab !== 'crop' && !isComparingOriginal
+        );
+        if (targetSize.targetOutW > editorCanvas.width + 32 || targetSize.targetOutH > editorCanvas.height + 32) {
+          schedulePreviewRender();
+        }
+      }
+    }
     return;
   }
   const delayMs = typeof options.delayMs === 'number' ? options.delayMs : 70;
@@ -4184,8 +4447,8 @@ function scheduleZoomDetailRender(options = {}) {
 
 /**
  * Renders the currently visible viewport region directly from full-resolution
- * `originalImage` pixels onto `#zoom-detail-canvas` whenever zoomed beyond the
- * 1280px preview resolution, keeping zooming crisp without large full-image buffers.
+ * `originalImage` pixels onto `#zoom-detail-canvas` whenever the screen physical
+ * pixels exceed the preview resolution (both tightly cropped Fit and zoomed views).
  */
 function renderZoomDetailTile(options = {}) {
   if (!zoomDetailCanvas || !zoomDetailCtx || !zoomDetailSourceCtx || !originalImage || !isHighDetailTileNeeded()) {
@@ -4194,8 +4457,8 @@ function renderZoomDetailTile(options = {}) {
   }
   if (cropDragState || maskDragState || spotDragState) return;
 
-  const origW = originalImage.naturalWidth;
-  const origH = originalImage.naturalHeight;
+  const origW = getSourceWidth(originalImage);
+  const origH = getSourceHeight(originalImage);
   const full = getFramedFullDimensions();
   const rect = getDisplayedCanvasRect();
   const scale = rect.scale;
@@ -4253,36 +4516,32 @@ function renderZoomDetailTile(options = {}) {
   const srcCropW = Math.max(1, srcCropRight - srcCropX);
   const srcCropH = Math.max(1, srcCropBottom - srcCropY);
 
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
+  const maxDetailDim = getEffectiveZoomDetailMaxDim(rect.wrapW, rect.wrapH, dpr);
   const desiredOutW = Math.max(1, Math.round(visW * scale * dpr));
   const desiredOutH = Math.max(1, Math.round(visH * scale * dpr));
-  const outCapFactor = Math.min(1, ZOOM_DETAIL_MAX_DIM / Math.max(desiredOutW, desiredOutH));
+  const outCapFactor = Math.min(1, maxDetailDim / Math.max(desiredOutW, desiredOutH));
   const outCanvasW = Math.max(1, Math.round(desiredOutW * outCapFactor));
   const outCanvasH = Math.max(1, Math.round(desiredOutH * outCapFactor));
 
   const srcCapScale = Math.min(
     1.0,
     Math.max(scale * dpr, (previewSourceCanvas.width / Math.max(1, origW)) * 1.1),
-    ZOOM_DETAIL_MAX_DIM / Math.max(srcCropW, srcCropH)
+    maxDetailDim / Math.max(srcCropW, srcCropH)
   );
   const tileW = Math.max(1, Math.round(srcCropW * srcCapScale));
   const tileH = Math.max(1, Math.round(srcCropH * srcCapScale));
 
-  if (zoomDetailSourceCanvas.width !== tileW || zoomDetailSourceCanvas.height !== tileH) {
-    zoomDetailSourceCanvas.width = tileW;
-    zoomDetailSourceCanvas.height = tileH;
-  }
-  zoomDetailSourceCtx.clearRect(0, 0, tileW, tileH);
-  zoomDetailSourceCtx.drawImage(
+  drawResampledStepwise(
     originalImage,
     srcCropX,
     srcCropY,
     srcCropW,
     srcCropH,
-    0,
-    0,
     tileW,
-    tileH
+    tileH,
+    zoomDetailSourceCanvas,
+    zoomDetailSourceCtx
   );
 
   let renderSource = zoomDetailSourceCanvas;
@@ -4337,6 +4596,8 @@ function renderZoomDetailTile(options = {}) {
   const outScaleY = outCanvasH / visH;
 
   zoomDetailCtx.save();
+  zoomDetailCtx.imageSmoothingEnabled = true;
+  zoomDetailCtx.imageSmoothingQuality = 'high';
   zoomDetailCtx.setTransform(1, 0, 0, 1, 0, 0);
   zoomDetailCtx.clearRect(0, 0, outCanvasW, outCanvasH);
   zoomDetailCtx.scale(outScaleX, outScaleY);
@@ -4368,8 +4629,9 @@ function renderZoomDetailTile(options = {}) {
 }
 
 /**
- * Applies the active custom zoom scale and clamped pan translation to `#editor-canvas`,
- * updates `#zoom-detail-canvas`, and realigns clipping/crop/mask/spot overlays.
+ * Applies the active custom zoom scale and clamped pan translation to `#editor-canvas`
+ * (and `#original-compare-img` when active), updates `#zoom-detail-canvas`, and
+ * realigns clipping/crop/mask/spot overlays without pixelated scaling.
  */
 function applyZoomTransform(options = {}) {
   if (!canvasWrapperEl || !editorCanvas) return;
@@ -4377,16 +4639,27 @@ function applyZoomTransform(options = {}) {
     zoomScale = originalImage ? getZoomFitAndFillScales().fitScale : 1;
     zoomPanX = 0;
     zoomPanY = 0;
-    canvasWrapperEl.classList.remove('is-zoomed', 'is-panning', 'is-pixel-zoom');
+    canvasWrapperEl.classList.remove('is-zoomed', 'is-panning');
     editorCanvas.style.width = '';
     editorCanvas.style.height = '';
     editorCanvas.style.transform = '';
-    clearZoomDetailTile();
-    alignClippingOverlayToEditorCanvas();
-    if (!options.skipOverlays) {
-      if (activeTab === 'crop') updateCropOverlayLayout();
-      if (activeTab === 'masks') updateMaskOverlayLayout();
-      if (activeTab === 'spot') updateSpotOverlayLayout();
+    if (originalCompareImgEl) {
+      originalCompareImgEl.style.width = '';
+      originalCompareImgEl.style.height = '';
+      originalCompareImgEl.style.transform = '';
+    }
+    if (!isHighDetailTileNeeded() || isShowingOriginalImg) {
+      clearZoomDetailTile();
+    } else if (zoomDetailTileMeta) {
+      positionZoomDetailCanvas();
+    }
+    if (!isShowingOriginalImg) {
+      alignClippingOverlayToEditorCanvas();
+      if (!options.skipOverlays) {
+        if (activeTab === 'crop') updateCropOverlayLayout();
+        if (activeTab === 'masks') updateMaskOverlayLayout();
+        if (activeTab === 'spot') updateSpotOverlayLayout();
+      }
     }
     return;
   }
@@ -4398,19 +4671,25 @@ function applyZoomTransform(options = {}) {
   zoomPanY = clamped.panY;
 
   canvasWrapperEl.classList.add('is-zoomed');
-  canvasWrapperEl.classList.toggle('is-pixel-zoom', activeScale >= 2.5 && !zoomDetailTileMeta);
   editorCanvas.style.width = `${clamped.dispW}px`;
   editorCanvas.style.height = `${clamped.dispH}px`;
   editorCanvas.style.transform = `translate3d(${zoomPanX.toFixed(2)}px, ${zoomPanY.toFixed(2)}px, 0)`;
+  if (originalCompareImgEl) {
+    originalCompareImgEl.style.width = `${clamped.dispW}px`;
+    originalCompareImgEl.style.height = `${clamped.dispH}px`;
+    originalCompareImgEl.style.transform = `translate3d(${zoomPanX.toFixed(2)}px, ${zoomPanY.toFixed(2)}px, 0)`;
+  }
 
-  if (zoomDetailTileMeta) {
+  if (zoomDetailTileMeta && !isShowingOriginalImg) {
     positionZoomDetailCanvas();
   }
-  alignClippingOverlayToEditorCanvas();
-  if (!options.skipOverlays) {
-    if (activeTab === 'crop') updateCropOverlayLayout();
-    if (activeTab === 'masks') updateMaskOverlayLayout();
-    if (activeTab === 'spot') updateSpotOverlayLayout();
+  if (!isShowingOriginalImg) {
+    alignClippingOverlayToEditorCanvas();
+    if (!options.skipOverlays) {
+      if (activeTab === 'crop') updateCropOverlayLayout();
+      if (activeTab === 'masks') updateMaskOverlayLayout();
+      if (activeTab === 'spot') updateSpotOverlayLayout();
+    }
   }
 }
 
@@ -4525,19 +4804,32 @@ function updateCropOverlayLayout() {
   }
 }
 
-// Keep Crop/Mask/Spot/Clipping overlays and custom zoom aligned when viewport resizes
+// Keep Crop/Mask/Spot/Clipping overlays, preview resolution, and zoom aligned when viewport resizes
 function syncActiveOverlayOnViewportChange() {
   if (!originalImage || isComparingOriginal) return;
+  // Rebuild preview buffer smoothly if the stage became wider/higher-DPR (e.g. orientation flip)
+  if (!isShowingOriginalImg && previewSourceCanvas.width && previewSourceCanvas.height) {
+    const origMax = Math.max(getSourceWidth(originalImage), getSourceHeight(originalImage));
+    const desiredLong = Math.min(origMax, getTargetPreviewDimension());
+    const currentLong = Math.max(previewSourceCanvas.width, previewSourceCanvas.height);
+    if (desiredLong > currentLong + 64) {
+      buildDownscaledPreviewSource(originalImage);
+      renderPreview();
+      return;
+    }
+  }
   applyZoomTransform({ skipOverlays: true });
   syncZoomControlsUI();
-  if (activeTab === 'crop') updateCropOverlayLayout();
-  if (activeTab === 'masks') updateMaskOverlayLayout();
-  if (activeTab === 'spot') updateSpotOverlayLayout();
-  if (showShadowClipping || showHighlightClipping) alignClippingOverlayToEditorCanvas();
-  if (appSettings.showHistogram && !isHistogramCollapsed) {
-    drawHistogramGraph();
+  if (!isShowingOriginalImg) {
+    if (activeTab === 'crop') updateCropOverlayLayout();
+    if (activeTab === 'masks') updateMaskOverlayLayout();
+    if (activeTab === 'spot') updateSpotOverlayLayout();
+    if (showShadowClipping || showHighlightClipping) alignClippingOverlayToEditorCanvas();
+    if (appSettings.showHistogram && !isHistogramCollapsed) {
+      drawHistogramGraph();
+    }
+    scheduleZoomDetailRender({ delayMs: 80 });
   }
-  scheduleZoomDetailRender({ delayMs: 80 });
 }
 window.addEventListener('resize', () => {
   requestAnimationFrame(syncActiveOverlayOnViewportChange);
@@ -4628,8 +4920,8 @@ function resizeCropRect(mode, s, dx, dy) {
 
   // Locked aspect mode: convert target pixel ratio to normalized [0..1] ratio
   const oriented = getOrientedDimensions(
-    originalImage.naturalWidth,
-    originalImage.naturalHeight,
+    getSourceWidth(originalImage),
+    getSourceHeight(originalImage),
     editState.rotation
   );
   const normRatio = targetRatio * (oriented.height / Math.max(1, oriented.width));
@@ -4810,7 +5102,10 @@ function renderPresetCards() {
     presetsStripEl.innerHTML = '';
     const tw = presetThumbSourceCanvas.width;
     const th = presetThumbSourceCanvas.height;
-    const presetRadiusScale = Math.max(0.08, Math.max(tw, th) / MAX_PREVIEW_DIMENSION);
+    const previewRef = previewSourceCanvas.width && previewSourceCanvas.height
+      ? Math.max(previewSourceCanvas.width, previewSourceCanvas.height)
+      : getTargetPreviewDimension();
+    const presetRadiusScale = Math.max(0.08, Math.max(tw, th) / Math.max(1, previewRef));
 
     getAllPresets().forEach((preset) => {
       const card = document.createElement('button');
@@ -5575,17 +5870,13 @@ function downscaleCanvasForExport(sourceCanvas, maxLongEdge) {
   const targetW = Math.max(1, Math.round(curW * scale));
   const targetH = Math.max(1, Math.round(curH * scale));
   const resizedCanvas = document.createElement('canvas');
-  resizedCanvas.width = targetW;
-  resizedCanvas.height = targetH;
   const resizedCtx = resizedCanvas.getContext('2d');
   if (!resizedCtx) {
     resizedCanvas.width = 0;
     resizedCanvas.height = 0;
     throw new Error('Resize canvas context unavailable.');
   }
-  resizedCtx.imageSmoothingEnabled = true;
-  resizedCtx.imageSmoothingQuality = 'high';
-  resizedCtx.drawImage(sourceCanvas, 0, 0, targetW, targetH);
+  drawResampledStepwise(sourceCanvas, 0, 0, curW, curH, targetW, targetH, resizedCanvas, resizedCtx);
   return resizedCanvas;
 }
 
@@ -5607,8 +5898,8 @@ async function exportSinglePhoto() {
   // Estimate full cropped output resolution (use sensor full size for half-res RAWs)
   let originalFmt = (activePhotoMeta && activePhotoMeta.originalFormat) || '';
   const isRaw = Boolean(imageFormats && imageFormats.isRawFormat(originalFmt));
-  const fullW = originalImage.naturalWidth;
-  const fullH = originalImage.naturalHeight;
+  const fullW = getSourceWidth(originalImage);
+  const fullH = getSourceHeight(originalImage);
   const estFullW = isRaw && !activePhotoMeta.rawPreviewOnly
     ? (activePhotoMeta.rawFullWidth || fullW * 2)
     : fullW;
@@ -5695,8 +5986,8 @@ async function exportSinglePhoto() {
         fileName: activePhotoMeta.name
       });
       exportSourceImage = fullResRawDecoded.img;
-      exportSourceW = fullResRawDecoded.img.naturalWidth;
-      exportSourceH = fullResRawDecoded.img.naturalHeight;
+      exportSourceW = getSourceWidth(fullResRawDecoded.img);
+      exportSourceH = getSourceHeight(fullResRawDecoded.img);
     }
 
     const adjustedFullCanvas = adjustmentEngine.process(
@@ -5979,6 +6270,7 @@ function setControlsEnabled(enabled) {
   if (cropCancelBtn) cropCancelBtn.disabled = !enabled;
   if (cropApplyBtn) cropApplyBtn.disabled = !enabled;
   compareBtn.disabled = !enabled;
+  if (showOriginalBtn) showOriginalBtn.disabled = !enabled;
   exportBtn.disabled = !enabled;
   savePresetBtn.disabled = !enabled;
   if (saveSnapshotBtn) saveSnapshotBtn.disabled = !enabled;
@@ -6220,8 +6512,8 @@ function updateDimensionsLabel() {
     return;
   }
   const oriented = getOrientedDimensions(
-    originalImage.naturalWidth,
-    originalImage.naturalHeight,
+    getSourceWidth(originalImage),
+    getSourceHeight(originalImage),
     editState.rotation
   );
   const outW = Math.max(1, Math.round(editState.crop.width * oriented.width));
@@ -6507,13 +6799,15 @@ async function importPhotoBlobRecord(sourceBlob, fileName, options = {}) {
     const thumbCanvas = document.createElement('canvas');
     let thumbnailBlob = null;
     try {
-      const longest = Math.max(img.naturalWidth, img.naturalHeight) || 1;
+      const srcW = getSourceWidth(img) || 1;
+      const srcH = getSourceHeight(img) || 1;
+      const longest = Math.max(srcW, srcH) || 1;
       const scale = longest > LIBRARY_THUMB_SIZE ? LIBRARY_THUMB_SIZE / longest : 1;
-      thumbCanvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
-      thumbCanvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const tw = Math.max(1, Math.round(srcW * scale));
+      const th = Math.max(1, Math.round(srcH * scale));
       const thumbCtx = thumbCanvas.getContext('2d');
       if (thumbCtx) {
-        thumbCtx.drawImage(img, 0, 0, thumbCanvas.width, thumbCanvas.height);
+        drawResampledStepwise(img, 0, 0, srcW, srcH, tw, th, thumbCanvas, thumbCtx);
       }
       thumbnailBlob = await createThumbnailBlob(thumbCanvas, LIBRARY_THUMB_SIZE);
     } finally {
@@ -6550,8 +6844,8 @@ async function importPhotoBlobRecord(sourceBlob, fileName, options = {}) {
       originalBlob: finalBlob,
       originalBuffer: copied.buffer,
       thumbnailBlob,
-      width: img.naturalWidth,
-      height: img.naturalHeight,
+      width: getSourceWidth(img),
+      height: getSourceHeight(img),
       cameraWhiteBalance,
       rawFullWidth,
       rawFullHeight,
@@ -6589,13 +6883,7 @@ async function importPhotoBlobRecord(sourceBlob, fileName, options = {}) {
 function cleanupDecodedTempImage(entry) {
   if (!entry) return;
   if (entry.img) {
-    try {
-      entry.img.onload = null;
-      entry.img.onerror = null;
-      entry.img.src = '';
-    } catch (_) {
-      // ignore
-    }
+    disposeDecodedSource(entry.img);
   }
   if (entry.decodedTempUrl && activeObjectUrl !== entry.decodedTempUrl) {
     URL.revokeObjectURL(entry.decodedTempUrl);
@@ -7423,13 +7711,64 @@ confirmOkBtn.addEventListener('click', async () => {
 // Compare hold button
 function setCompareMode(active) {
   if (!originalImage) return;
+  if (active && isShowingOriginalImg) {
+    setShowOriginalImgMode(false, { skipRender: true });
+  }
   if (active && isWbEyedropperActive) {
     exitWbEyedropperMode({ silent: true });
   }
   isComparingOriginal = active;
   compareBtn.classList.toggle('is-comparing', active);
+  compareBadgeEl.textContent = 'Original';
   compareBadgeEl.classList.toggle('is-hidden', !active);
   renderPreview();
+}
+
+/**
+ * Toggles the persistent "Show original" button, displaying the raw/original file
+ * directly inside a plain <img> element (temporary diagnostic/comparison control).
+ */
+function setShowOriginalImgMode(active, options = {}) {
+  if (!originalImage || !originalCompareImgEl) return;
+  if (active && isWbEyedropperActive) {
+    exitWbEyedropperMode({ silent: true });
+  }
+  if (active && isComparingOriginal) {
+    isComparingOriginal = false;
+    compareBtn.classList.remove('is-comparing');
+  }
+  isShowingOriginalImg = Boolean(active);
+  if (showOriginalBtn) {
+    showOriginalBtn.classList.toggle('is-active', isShowingOriginalImg);
+    showOriginalBtn.setAttribute('aria-pressed', String(isShowingOriginalImg));
+  }
+  if (compareBadgeEl) {
+    compareBadgeEl.textContent = isShowingOriginalImg ? 'Original file' : 'Original';
+    compareBadgeEl.classList.toggle('is-hidden', !isShowingOriginalImg);
+  }
+  if (isShowingOriginalImg) {
+    const primaryUrl = activeOriginalFileUrl || activeObjectUrl || '';
+    if (primaryUrl && originalCompareImgEl.getAttribute('src') !== primaryUrl) {
+      originalCompareImgEl.onerror = () => {
+        // Non-browser formats (e.g. RAW/TIFF/PSD) cannot render in <img> directly; fall back to decoded PNG URL
+        if (activeObjectUrl && originalCompareImgEl.getAttribute('src') !== activeObjectUrl) {
+          originalCompareImgEl.onerror = null;
+          originalCompareImgEl.src = activeObjectUrl;
+        }
+      };
+      originalCompareImgEl.src = primaryUrl;
+    }
+  }
+  if (!options.skipRender) {
+    renderPreview();
+  }
+}
+
+if (showOriginalBtn) {
+  showOriginalBtn.addEventListener('click', () => {
+    if (!originalImage || showOriginalBtn.disabled) return;
+    setShowOriginalImgMode(!isShowingOriginalImg);
+  });
 }
 
 compareBtn.addEventListener('pointerdown', (event) => {
@@ -10326,8 +10665,8 @@ async function renderPhotoForBatchExport(record, options) {
   let outputCanvas = transformedCanvas;
 
   try {
-    const fullW = img.naturalWidth;
-    const fullH = img.naturalHeight;
+    const fullW = getSourceWidth(img);
+    const fullH = getSourceHeight(img);
     const safeState = mergeWithDefaultEditState(record.editState);
 
     // Same shader/fallback adjustment processing used by single-photo export (scaled Detail radii)
@@ -11933,19 +12272,18 @@ async function regeneratePhotoThumbnailForState(fullRecord, targetEditState) {
   const baseCanvas = document.createElement('canvas');
   const outCanvas = document.createElement('canvas');
   try {
-    const srcW = img.naturalWidth || 1;
-    const srcH = img.naturalHeight || 1;
+    const srcW = getSourceWidth(img) || 1;
+    const srcH = getSourceHeight(img) || 1;
     const longest = Math.max(srcW, srcH) || 1;
     const scale = longest > LIBRARY_THUMB_SIZE ? LIBRARY_THUMB_SIZE / longest : 1;
     const tw = Math.max(1, Math.round(srcW * scale));
     const th = Math.max(1, Math.round(srcH * scale));
-    baseCanvas.width = tw;
-    baseCanvas.height = th;
     const baseCtx = baseCanvas.getContext('2d');
     if (!baseCtx) return fullRecord.thumbnailBlob || null;
-    baseCtx.drawImage(img, 0, 0, tw, th);
+    drawResampledStepwise(img, 0, 0, srcW, srcH, tw, th, baseCanvas, baseCtx);
 
-    const thumbRadiusScale = Math.max(0.08, Math.max(tw, th) / MAX_PREVIEW_DIMENSION);
+    const previewRef = getTargetPreviewDimension();
+    const thumbRadiusScale = Math.max(0.08, Math.max(tw, th) / Math.max(1, previewRef));
     const adjusted = adjustmentEngine.process(
       baseCanvas,
       tw,
@@ -11962,13 +12300,7 @@ async function regeneratePhotoThumbnailForState(fullRecord, targetEditState) {
     baseCanvas.height = 0;
     outCanvas.width = 0;
     outCanvas.height = 0;
-    try {
-      img.onload = null;
-      img.onerror = null;
-      img.src = '';
-    } catch (_) {
-      // ignore
-    }
+    disposeDecodedSource(img);
     URL.revokeObjectURL(objectUrl);
   }
 }
@@ -12765,20 +13097,19 @@ async function importNewPhotoFromBackupBlob(photoInput, entry, mappedAlbumIds, r
     const baseCanvas = document.createElement('canvas');
     const outCanvas = document.createElement('canvas');
     let thumbnailBlob = null;
-    const srcW = (img && img.naturalWidth) || entry.width || 1;
-    const srcH = (img && img.naturalHeight) || entry.height || 1;
+    const srcW = getSourceWidth(img) || entry.width || 1;
+    const srcH = getSourceHeight(img) || entry.height || 1;
 
     try {
       const longest = Math.max(srcW, srcH) || 1;
       const scale = longest > LIBRARY_THUMB_SIZE ? LIBRARY_THUMB_SIZE / longest : 1;
       const tw = Math.max(1, Math.round(srcW * scale));
       const th = Math.max(1, Math.round(srcH * scale));
-      baseCanvas.width = tw;
-      baseCanvas.height = th;
       const baseCtx = baseCanvas.getContext('2d');
       if (baseCtx && img) {
-        baseCtx.drawImage(img, 0, 0, tw, th);
-        const thumbRadiusScale = Math.max(0.08, Math.max(tw, th) / MAX_PREVIEW_DIMENSION);
+        drawResampledStepwise(img, 0, 0, srcW, srcH, tw, th, baseCanvas, baseCtx);
+        const previewRef = getTargetPreviewDimension();
+        const thumbRadiusScale = Math.max(0.08, Math.max(tw, th) / Math.max(1, previewRef));
         const adjusted = adjustmentEngine.process(
           baseCanvas,
           tw,

@@ -229,6 +229,28 @@ body {
   border-color: var(--accent);
 }
 
+.deck-compare-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-show-original {
+  min-height: 40px;
+  padding: 0 12px;
+  background-color: var(--bg-elevated);
+  border-color: var(--border-hairline);
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.btn-show-original.is-active {
+  background-color: var(--accent);
+  color: #04131c;
+  border-color: var(--accent);
+}
+
 .menu-anchor {
   position: relative;
 }
@@ -480,6 +502,7 @@ body {
   display: block;
   border-radius: 4px;
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.65);
+  image-rendering: auto;
 }
 
 .canvas-wrapper.is-zoomed #editor-canvas {
@@ -488,10 +511,29 @@ body {
   flex-shrink: 0;
   border-radius: 0;
   will-change: transform;
+  image-rendering: auto;
 }
 
-.canvas-wrapper.is-zoomed.is-pixel-zoom #editor-canvas {
-  image-rendering: pixelated;
+/* Plain <img> element toggled by the "Show original" button */
+.original-compare-img {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  display: block;
+  object-fit: contain;
+  image-orientation: from-image;
+  border-radius: 4px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.65);
+  pointer-events: none;
+}
+
+.canvas-wrapper.is-zoomed .original-compare-img {
+  max-width: none;
+  max-height: none;
+  flex-shrink: 0;
+  border-radius: 0;
+  will-change: transform;
 }
 
 .zoom-detail-canvas {
@@ -499,6 +541,7 @@ body {
   pointer-events: none;
   z-index: 1;
   will-change: transform;
+  image-rendering: auto;
 }
 
 /* Custom Zoom indicator pill & popover controls inside Stage */
@@ -856,9 +899,10 @@ body {
 
 .deck-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
   padding: 8px 14px 4px;
 }
 
