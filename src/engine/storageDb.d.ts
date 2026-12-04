@@ -1,0 +1,60 @@
+import type {
+  AlbumRecord,
+  LibraryFileTypeFilter,
+  LibrarySortBy,
+  PhotoFlag,
+  PhotoRecord,
+  PresetRecord,
+  SnapshotRecord,
+} from '../types/editor';
+
+export interface QueryPhotosOptions {
+  albumId?: string | null;
+  search?: string;
+  sortBy?: LibrarySortBy;
+  minRating?: number;
+  flag?: 'all' | PhotoFlag;
+  editedOnly?: boolean;
+  fileType?: LibraryFileTypeFilter | string;
+}
+
+export interface QueryPhotosResult {
+  photos: PhotoRecord[];
+  totalCount: number;
+}
+
+export interface PhotoMetaPatch {
+  rating?: number;
+  flag?: PhotoFlag;
+  albumIds?: string[];
+  snapshots?: SnapshotRecord[];
+  dateTaken?: number;
+}
+
+export interface VseStorageDbApi {
+  savePhoto(photo: Partial<PhotoRecord> & { id: string }): Promise<PhotoRecord>;
+  updatePhotoMeta(id: string, patch: PhotoMetaPatch): Promise<PhotoRecord | null>;
+  getPhoto(id: string): Promise<PhotoRecord | null>;
+  getPhotoOriginalSize(id: string): Promise<number>;
+  listPhotos(): Promise<PhotoRecord[]>;
+  queryPhotos(options?: QueryPhotosOptions): Promise<QueryPhotosResult>;
+  deletePhoto(id: string): Promise<void>;
+  createAlbum(name: string, idOverride?: string, createdAtOverride?: number): Promise<AlbumRecord>;
+  renameAlbum(id: string, newName: string): Promise<AlbumRecord | null>;
+  deleteAlbum(albumId: string): Promise<void>;
+  listAlbums(): Promise<AlbumRecord[]>;
+  addPhotosToAlbums(photoIds: string[], albumIdsToAdd: string[]): Promise<number>;
+  removePhotosFromAlbum(photoIds: string[], albumId: string): Promise<number>;
+  savePreset(preset: PresetRecord): Promise<PresetRecord>;
+  listPresets(): Promise<PresetRecord[]>;
+  deletePreset(id: string): Promise<void>;
+  clearAllData(): Promise<void>;
+}
+
+declare global {
+  interface Window {
+    VseStorageDb: VseStorageDbApi;
+  }
+}
+
+export {};
