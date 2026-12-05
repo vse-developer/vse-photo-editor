@@ -1,34 +1,32 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import { HistogramDock } from './HistogramDock';
-import type { EditorTabKey } from '../../types/editor';
+import { isPendingToolKey } from '../../engine/editState';
+import type { EditorTabKey, PendingToolKey, PhoneSheetState } from '../../types/editor';
 
 interface ControlDeckProps {
   hasPhoto: boolean;
-  hasEdits: boolean;
-  isComparingOriginal: boolean;
-  isShowingOriginalImg: boolean;
-  dimensionsLabel: string;
-  autosaveVisible: boolean;
   activeTab: EditorTabKey;
-  showHistogram: boolean;
+  lastUsedTool: EditorTabKey;
+  sheetState: PhoneSheetState;
+  panelHidden: boolean;
   histogramCollapsed: boolean;
   histogramCanvasRef: React.RefObject<HTMLCanvasElement | null>;
   hasShadowClipping: boolean;
   hasHighlightClipping: boolean;
   showShadowClipping: boolean;
   showHighlightClipping: boolean;
-  onCompareStart: () => void;
-  onCompareEnd: () => void;
-  onToggleShowOriginal: () => void;
-  onResetAll: () => void;
+  hasPendingForTab: (tab: EditorTabKey) => boolean;
+  onChangeSheetState: (next: PhoneSheetState) => void;
   onToggleHistogramCollapse: () => void;
   onToggleShadowClipping: () => void;
   onToggleHighlightClipping: () => void;
   onSelectTab: (tab: EditorTabKey) => void;
+  onApplyTool: (tab: EditorTabKey) => void;
+  onCancelPendingTool: (tab: PendingToolKey) => void;
   children: React.ReactNode;
 }
 
-const TABS: { key: EditorTabKey; label: string; icon: React.ReactNode }[] = [
+export const TOOL_TABS: { key: EditorTabKey; label: string; icon: React.ReactNode }[] = [
   {
     key: 'light',
     label: 'Light',
@@ -41,6 +39,25 @@ const TABS: { key: EditorTabKey; label: string; icon: React.ReactNode }[] = [
     label: 'Color',
     icon: (
       <path d="M12 3a9 9 0 0 0 0 18c.83 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c2.76 0 5-2.24 5-5 0-4.42-4.03-8-9-8zm-5.5 9c-.83 0-1.5-.67-1.5-1.5S5.67 9 6.5 9 8 9.67 8 10.5 7.33 12 6.5 12zm3-4C8.67 8 8 7.33 8 6.5S8.67 5 9.5 5s1.5.67 1.5 1.5S10.33 8 9.5 8zm5 0c-.83 0-1.5-.67-1.5-1.5S13.67 5 14.5 5s1.5.67 1.5 1.5S15.33 8 14.5 8zm3 4c-.83 0-1.5-.67-1.5-1.5S16.67 9 17.5 9s1.5.67 1.5 1.5-.67 1.5-1.5 1.5z" />
+    ),
+  },
+  {
+    key: 'hsl',
+    label: 'HSL',
+    icon: (
+      <path d="M12 2C6.49 2 2 6.49 2 12s4.49 10 10 10 10-4.49 10-10S17.51 2 12 2zm-5 9.5a2 2 0 1 1 0-4 2 2 0 0 1 0 4zm3-4a2 2 0 1 1 0-4 2 2 0 0 1 0 4zm4 0a2 2 0 1 1 0-4 2 2 0 0 1 0 4zm3 4a2 2 0 1 1 0-4 2 2 0 0 1 0 4zm-5 6.5a3 3 0 1 1 0-6 3 3 0 0 1 0 6z" />
+    ),
+  },
+  {
+    key: 'curve',
+    label: 'Curve',
+    icon: (
+      <>
+        <path d="M3 19c3.5-1 5.8-3.8 7.5-7.4C12.3 7.8 14.8 5 21 5v2c-5 0-6.9 2.3-8.6 5.8C10.5 16.8 7.9 19.9 3 21v-2z" />
+        <circle cx="5" cy="19" r="2" />
+        <circle cx="12" cy="12" r="2" />
+        <circle cx="19" cy="6" r="2" />
+      </>
     ),
   },
   {
@@ -72,23 +89,20 @@ const TABS: { key: EditorTabKey; label: string; icon: React.ReactNode }[] = [
     ),
   },
   {
-    key: 'hsl',
-    label: 'HSL',
+    key: 'geometry',
+    label: 'Geometry',
     icon: (
-      <path d="M12 2C6.49 2 2 6.49 2 12s4.49 10 10 10 10-4.49 10-10S17.51 2 12 2zm-5 9.5a2 2 0 1 1 0-4 2 2 0 0 1 0 4zm3-4a2 2 0 1 1 0-4 2 2 0 0 1 0 4zm4 0a2 2 0 1 1 0-4 2 2 0 0 1 0 4zm3 4a2 2 0 1 1 0-4 2 2 0 0 1 0 4zm-5 6.5a3 3 0 1 1 0-6 3 3 0 0 1 0 6z" />
+      <>
+        <rect x="4" y="4" width="16" height="16" rx="2" fill="none" stroke="currentColor" strokeWidth="1.8" />
+        <path d="M4 12h16M12 4v16" stroke="currentColor" strokeWidth="1.4" strokeDasharray="2 2" />
+        <path d="M8 15l8-6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+      </>
     ),
   },
   {
-    key: 'curve',
-    label: 'Curve',
-    icon: (
-      <>
-        <path d="M3 19c3.5-1 5.8-3.8 7.5-7.4C12.3 7.8 14.8 5 21 5v2c-5 0-6.9 2.3-8.6 5.8C10.5 16.8 7.9 19.9 3 21v-2z" />
-        <circle cx="5" cy="19" r="2" />
-        <circle cx="12" cy="12" r="2" />
-        <circle cx="19" cy="6" r="2" />
-      </>
-    ),
+    key: 'crop',
+    label: 'Crop',
+    icon: <path d="M17 15h2V7c0-1.1-.9-2-2-2H9v2h8v8zM7 17V1H5v4H1v2h4v10c0 1.1.9 2 2 2h10v4h2v-4h4v-2H7z" />,
   },
   {
     key: 'masks',
@@ -99,7 +113,7 @@ const TABS: { key: EditorTabKey; label: string; icon: React.ReactNode }[] = [
   },
   {
     key: 'spot',
-    label: 'Spot',
+    label: 'Spots',
     icon: (
       <>
         <circle cx="12" cy="12" r="5" fill="none" stroke="currentColor" strokeWidth="2" />
@@ -109,9 +123,9 @@ const TABS: { key: EditorTabKey; label: string; icon: React.ReactNode }[] = [
     ),
   },
   {
-    key: 'crop',
-    label: 'Crop',
-    icon: <path d="M17 15h2V7c0-1.1-.9-2-2-2H9v2h8v8zM7 17V1H5v4H1v2h4v10c0 1.1.9 2 2 2h10v4h2v-4h4v-2H7z" />,
+    key: 'text',
+    label: 'Text',
+    icon: <path d="M5 4v3h5.5v12h3V7H19V4H5z" />,
   },
   {
     key: 'presets',
@@ -136,133 +150,273 @@ const TABS: { key: EditorTabKey; label: string; icon: React.ReactNode }[] = [
   },
 ];
 
+export const TAB_LABELS: Record<EditorTabKey, string> = TOOL_TABS.reduce(
+  (acc, item) => {
+    acc[item.key] = item.label;
+    return acc;
+  },
+  {} as Record<EditorTabKey, string>
+);
+
+/**
+ * Phone Bottom Sheet with drag handle, smooth ~200 ms collapse/expand animation,
+ * sticky top Apply/Cancel header, and 3 snap positions ('collapsed', 'half', 'full').
+ */
 export const ControlDeck: React.FC<ControlDeckProps> = ({
   hasPhoto,
-  hasEdits,
-  isComparingOriginal,
-  isShowingOriginalImg,
-  dimensionsLabel,
-  autosaveVisible,
   activeTab,
-  showHistogram,
+  lastUsedTool,
+  sheetState,
+  panelHidden,
   histogramCollapsed,
   histogramCanvasRef,
   hasShadowClipping,
   hasHighlightClipping,
   showShadowClipping,
   showHighlightClipping,
-  onCompareStart,
-  onCompareEnd,
-  onToggleShowOriginal,
-  onResetAll,
+  hasPendingForTab,
+  onChangeSheetState,
   onToggleHistogramCollapse,
   onToggleShadowClipping,
   onToggleHighlightClipping,
   onSelectTab,
+  onApplyTool,
+  onCancelPendingTool,
   children,
 }) => {
+  const dragRef = useRef<{
+    pointerId: number;
+    startY: number;
+    moved: boolean;
+    startState: PhoneSheetState;
+    fromHandle: boolean;
+  } | null>(null);
+  const [dragDeltaPx, setDragDeltaPx] = useState(0);
+
+  const cycleSheetState = () => {
+    if (sheetState === 'collapsed') onChangeSheetState('half');
+    else if (sheetState === 'half') onChangeSheetState('full');
+    else onChangeSheetState('collapsed');
+  };
+
+  const startVerticalDrag = (
+    e: React.PointerEvent<HTMLElement>,
+    fromHandle: boolean
+  ) => {
+    // Do not hijack taps on sticky Apply/Cancel buttons inside header
+    if (!fromHandle && (e.target as HTMLElement)?.closest('button')) return;
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      moved: false,
+      startState: sheetState,
+      fromHandle,
+    };
+    setDragDeltaPx(0);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const moveVerticalDrag = (e: React.PointerEvent<HTMLElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dy = e.clientY - drag.startY;
+    if (Math.abs(dy) > 8) {
+      drag.moved = true;
+    }
+    if (drag.moved) {
+      setDragDeltaPx(Math.max(-120, Math.min(120, dy)));
+    }
+  };
+
+  const endVerticalDrag = (e: React.PointerEvent<HTMLElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dy = e.clientY - drag.startY;
+    const wasMoved = drag.moved;
+    const fromHandle = drag.fromHandle;
+    dragRef.current = null;
+    setDragDeltaPx(0);
+
+    if (!wasMoved) {
+      if (fromHandle) cycleSheetState();
+      return;
+    }
+
+    if (dy < -36) {
+      if (drag.startState === 'collapsed') {
+        onSelectTab(lastUsedTool);
+        onChangeSheetState(dy < -160 ? 'full' : 'half');
+      } else if (drag.startState === 'half') {
+        onChangeSheetState('full');
+      }
+    } else if (dy > 36) {
+      if (dy > 140 || drag.startState === 'half') {
+        onChangeSheetState('collapsed');
+      } else if (drag.startState === 'full') {
+        onChangeSheetState('half');
+      }
+    }
+  };
+
+  const isExpanded = sheetState !== 'collapsed';
+  const activeToolLabel = TAB_LABELS[activeTab] || 'Tool';
+  const supportsCancel = isPendingToolKey(activeTab);
+  const hasPending = hasPendingForTab(activeTab);
+
+  const deckClass = [
+    'control-deck',
+    'phone-bottom-sheet',
+    `is-sheet-${sheetState}`,
+    panelHidden ? 'is-panel-hidden' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   return (
-    <footer className="control-deck" aria-label="Image adjustments">
-      <div className="deck-header">
-        <div className="deck-compare-group">
-          <button
-            type="button"
-            id="compare-btn"
-            className={isComparingOriginal ? 'btn btn-compare is-active' : 'btn btn-compare'}
-            disabled={!hasPhoto}
-            aria-label="Press and hold to compare with original photo"
-            onPointerDown={onCompareStart}
-            onPointerUp={onCompareEnd}
-            onPointerCancel={onCompareEnd}
-            onPointerLeave={onCompareEnd}
-          >
-            <svg className="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M10 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h5v2h2V1h-2v2zm0 15H5l5-6v6zm9-15h-5v2h5v13l-5-6v9h5c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z" />
-            </svg>
-            <span>Compare</span>
-          </button>
+    <footer
+      className={deckClass}
+      data-sheet-state={sheetState}
+      aria-label="Image adjustments"
+      style={
+        dragDeltaPx !== 0
+          ? { transform: `translate3d(0, ${Math.round(dragDeltaPx * 0.28)}px, 0)` }
+          : undefined
+      }
+    >
+      <button
+        type="button"
+        id="sheet-drag-handle"
+        className="sheet-drag-handle"
+        aria-label={`Resize editing panel (currently ${sheetState}; swipe up or down)`}
+        onPointerDown={(e) => startVerticalDrag(e, true)}
+        onPointerMove={moveVerticalDrag}
+        onPointerUp={endVerticalDrag}
+        onPointerCancel={endVerticalDrag}
+      >
+        <span className="sheet-drag-pill" aria-hidden="true" />
+      </button>
 
-          <button
-            type="button"
-            id="show-original-btn"
-            className={
-              isShowingOriginalImg ? 'btn btn-show-original is-active' : 'btn btn-show-original'
-            }
-            disabled={!hasPhoto}
-            aria-pressed={isShowingOriginalImg}
-            aria-label="Toggle viewing original file inside a plain image element"
-            onClick={onToggleShowOriginal}
-          >
-            <span>Show original</span>
-          </button>
+      {/* Smooth 200ms CSS Grid height slide track keeps DOM lightweight when collapsed */}
+      <div
+        className={isExpanded ? 'phone-sheet-collapse-track is-open' : 'phone-sheet-collapse-track'}
+        aria-hidden={!isExpanded}
+      >
+        <div className="phone-sheet-collapse-inner">
+          <div className="phone-sheet-body">
+            {/* Sticky panel header with tool name, optional Cancel, and finger-sized Apply */}
+            <div
+              className="panel-sticky-header"
+              onPointerDown={(e) => startVerticalDrag(e, false)}
+              onPointerMove={moveVerticalDrag}
+              onPointerUp={endVerticalDrag}
+              onPointerCancel={endVerticalDrag}
+            >
+              <div className="panel-sticky-title-group">
+                <span className="panel-sticky-title">{activeToolLabel}</span>
+                {supportsCancel && hasPending && (
+                  <span className="panel-sticky-pending-dot" title="Unapplied changes" aria-hidden="true" />
+                )}
+              </div>
+
+              <div className="panel-sticky-actions">
+                {supportsCancel && (
+                  <button
+                    type="button"
+                    className="panel-header-cancel-btn"
+                    disabled={!hasPhoto}
+                    aria-label={`Cancel ${activeToolLabel} changes`}
+                    onClick={() => onCancelPendingTool(activeTab)}
+                  >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
+                    </svg>
+                    <span>Cancel</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className={
+                    hasPending
+                      ? 'panel-header-apply-btn is-highlighted'
+                      : 'panel-header-apply-btn'
+                  }
+                  disabled={!hasPhoto}
+                  aria-label={`Apply ${activeToolLabel} and minimize panel`}
+                  onClick={() => onApplyTool(activeTab)}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+                  </svg>
+                  <span>Apply</span>
+                </button>
+              </div>
+            </div>
+
+            <HistogramDock
+              visible={isExpanded}
+              collapsed={histogramCollapsed}
+              hasPhoto={hasPhoto}
+              histogramCanvasRef={histogramCanvasRef}
+              hasShadowClipping={hasShadowClipping}
+              hasHighlightClipping={hasHighlightClipping}
+              showShadowClipping={showShadowClipping}
+              showHighlightClipping={showHighlightClipping}
+              onToggleCollapse={onToggleHistogramCollapse}
+              onToggleShadowClipping={onToggleShadowClipping}
+              onToggleHighlightClipping={onToggleHighlightClipping}
+            />
+
+            <div
+              className={
+                activeTab === 'curve' ? 'panel-viewport is-curve-tab' : 'panel-viewport'
+              }
+            >
+              {children}
+            </div>
+          </div>
         </div>
-
-        <div className="deck-status-group">
-          <span className="dimensions-pill" id="photo-dimensions">
-            {dimensionsLabel}
-          </span>
-          <span
-            className={autosaveVisible ? 'autosave-pill' : 'autosave-pill is-hidden'}
-            id="autosave-indicator"
-            role="status"
-            aria-live="polite"
-          >
-            <svg className="autosave-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
-            </svg>
-            <span>Saved</span>
-          </span>
-        </div>
-
-        <button
-          type="button"
-          id="reset-btn"
-          className="btn btn-ghost"
-          disabled={!hasPhoto || !hasEdits}
-          aria-label="Reset all adjustments"
-          onClick={onResetAll}
-        >
-          <svg className="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z" />
-          </svg>
-          <span>Reset all</span>
-        </button>
-      </div>
-
-      <HistogramDock
-        visible={showHistogram}
-        collapsed={histogramCollapsed}
-        hasPhoto={hasPhoto}
-        histogramCanvasRef={histogramCanvasRef}
-        hasShadowClipping={hasShadowClipping}
-        hasHighlightClipping={hasHighlightClipping}
-        showShadowClipping={showShadowClipping}
-        showHighlightClipping={showHighlightClipping}
-        onToggleCollapse={onToggleHistogramCollapse}
-        onToggleShadowClipping={onToggleShadowClipping}
-        onToggleHighlightClipping={onToggleHighlightClipping}
-      />
-
-      <div className={activeTab === 'curve' ? 'panel-viewport is-curve-tab' : 'panel-viewport'}>
-        {children}
       </div>
 
       <nav className="tab-bar tab-bar-13" role="tablist" aria-label="Editing panels">
-        {TABS.map((t) => {
-          const isActive = activeTab === t.key;
+        {TOOL_TABS.map((t) => {
+          const isActive = activeTab === t.key && isExpanded;
+          const isLastUsedMinimized = !isExpanded && lastUsedTool === t.key;
           return (
             <button
               key={t.key}
               type="button"
-              className={isActive ? 'tab-btn is-active' : 'tab-btn'}
+              className={[
+                'tab-btn',
+                isActive ? 'is-active' : '',
+                isLastUsedMinimized ? 'is-last-used' : '',
+              ]
+                .filter(Boolean)
+                .join(' ')}
               role="tab"
               aria-selected={isActive}
               data-tab={t.key}
-              onClick={() => onSelectTab(t.key)}
+              onClick={() => {
+                if (!isExpanded) {
+                  onSelectTab(t.key);
+                  onChangeSheetState('half');
+                } else if (activeTab === t.key) {
+                  onChangeSheetState('collapsed');
+                } else {
+                  onSelectTab(t.key);
+                }
+              }}
             >
-              <svg className="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
-                {t.icon}
-              </svg>
+              <span className="tab-icon-wrap">
+                <svg className="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  {t.icon}
+                </svg>
+                {isLastUsedMinimized && <span className="tab-last-used-dot" aria-hidden="true" />}
+              </span>
               <span>{t.label}</span>
             </button>
           );

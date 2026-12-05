@@ -4,10 +4,17 @@ import {
   formatBackupAgeText,
   getBackupSaveCapabilities,
 } from '../../engine/backupService';
+import { formatCloudBytes } from '../../engine/driveSync';
+import { preloadGisScript } from '../../engine/googleAuth';
 import type {
   AppSettings,
   BackupSaveMethod,
+  CloudAuthStatus,
+  CloudStorageUsage,
+  CloudSyncPhase,
+  CloudTransferProgress,
   ExportFormat,
+  GoogleUserProfile,
   LastBackupInfo,
 } from '../../types/editor';
 
@@ -17,6 +24,25 @@ interface SettingsModalProps {
   lastBackupInfo: LastBackupInfo | null;
   backupReminderVisible: boolean;
   backupReminderText: string;
+  // ---- Google Drive Cloud Backup props ----
+  cloudConnected: boolean;
+  cloudAuthStatus: CloudAuthStatus;
+  cloudProfile: GoogleUserProfile | null;
+  cloudSyncPhase: CloudSyncPhase;
+  cloudTransferProgress: CloudTransferProgress | null;
+  cloudUsage: CloudStorageUsage | null;
+  cloudError: string | null;
+  cloudLastSyncedAt: number | null;
+  cloudOnlyCount: number;
+  onGoogleSignIn: () => void;
+  onGoogleReconnect: () => void;
+  onGoogleSignOut: () => void;
+  onCloudSyncNow: () => void;
+  onCloudRetryUpload: () => void;
+  onCloudCancelTransfer: () => void;
+  onCloudRestoreAll: () => void;
+  onDeleteCloudData: () => void;
+  // ---- Existing Backup / Settings props ----
   onClose: () => void;
   onUpdateSettings: (next: AppSettings) => void;
   onBackupEditsJson: () => void;
@@ -34,12 +60,40 @@ const FORMAT_BUTTONS: { key: ExportFormat; id: string; label: string }[] = [
   { key: 'psd', id: 'settings-format-psd-btn', label: 'PSD' },
 ];
 
+function formatCloudSyncAge(ts: number | null): string {
+  if (!ts) return 'Not synced yet';
+  const diff = Math.max(0, Date.now() - ts);
+  const mins = Math.floor(diff / 60000);
+  if (mins < 1) return 'Synced just now';
+  if (mins < 60) return `Synced ${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `Synced ${hrs}h ago`;
+  return `Synced ${new Date(ts).toLocaleDateString()}`;
+}
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   settings,
   lastBackupInfo,
   backupReminderVisible,
   backupReminderText,
+  cloudConnected,
+  cloudAuthStatus,
+  cloudProfile,
+  cloudSyncPhase,
+  cloudTransferProgress,
+  cloudUsage,
+  cloudError,
+  cloudLastSyncedAt,
+  cloudOnlyCount,
+  onGoogleSignIn,
+  onGoogleReconnect,
+  onGoogleSignOut,
+  onCloudSyncNow,
+  onCloudRetryUpload,
+  onCloudCancelTransfer,
+  onCloudRestoreAll,
+  onDeleteCloudData,
   onClose,
   onUpdateSettings,
   onBackupEditsJson,
@@ -70,6 +124,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     },
   ];
 
+  const isBusy =
+    cloudSyncPhase === 'syncing_library' ||
+    cloudSyncPhase === 'uploading' ||
+    cloudSyncPhase === 'restoring' ||
+    cloudSyncPhase === 'deleting';
+
+  const initials = (cloudProfile?.name || cloudProfile?.email || 'G')
+    .trim()
+    .slice(0, 1)
+    .toUpperCase();
+
   return (
     <div
       className={open ? 'modal-backdrop' : 'modal-backdrop is-hidden'}
@@ -98,7 +163,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </svg>
           </button>
         </div>
-        <p className="modal-subtitle">Default export preferences and local device storage.</p>
+        <p className="modal-subtitle">Default export preferences, optional cloud sync, and local storage.</p>
 
         <div className="batch-option-group">
           <span className="batch-option-label">Default export format</span>
@@ -118,7 +183,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   data-settings-format={f.key}
                   role="radio"
                   aria-checked={active}
-                  onClick={() => onUpdateSettings({ ...settings, exportFormat: f.key })}
+                  onClick={() =>
+                    onUpdateSettings({ ...settings, exportFormat: f.key, updatedAt: Date.now() })
+                  }
                 >
                   {f.label}
                 </button>
@@ -153,7 +220,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               step={1}
               value={settings.exportQuality}
               onChange={(e) =>
-                onUpdateSettings({ ...settings, exportQuality: Number(e.target.value) })
+                onUpdateSettings({
+                  ...settings,
+                  exportQuality: Number(e.target.value),
+                  updatedAt: Date.now(),
+                })
               }
             />
           </div>
@@ -177,7 +248,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               aria-checked={settings.removeMetadata}
               aria-label="Remove metadata"
               onClick={() =>
-                onUpdateSettings({ ...settings, removeMetadata: !settings.removeMetadata })
+                onUpdateSettings({
+                  ...settings,
+                  removeMetadata: !settings.removeMetadata,
+                  updatedAt: Date.now(),
+                })
               }
             >
               {settings.removeMetadata ? 'On' : 'Off'}
@@ -203,13 +278,302 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               aria-checked={settings.showHistogram}
               aria-label="Show histogram by default"
               onClick={() =>
-                onUpdateSettings({ ...settings, showHistogram: !settings.showHistogram })
+                onUpdateSettings({
+                  ...settings,
+                  showHistogram: !settings.showHistogram,
+                  updatedAt: Date.now(),
+                })
               }
             >
               {settings.showHistogram ? 'On' : 'Off'}
             </button>
           </div>
         </div>
+
+        {/* Account & Optional Google Drive Cloud Backup */}
+        <section
+          className="settings-account-box"
+          id="settings-account-section"
+          aria-labelledby="settings-account-heading"
+        >
+          <div className="settings-backup-header-row">
+            <span className="batch-option-label" id="settings-account-heading">
+              Account
+            </span>
+            {cloudConnected && (
+              <span className="settings-last-backup-text" id="settings-cloud-sync-age">
+                {cloudAuthStatus === 'needs_reconnect'
+                  ? 'Reconnect needed'
+                  : cloudSyncPhase === 'offline'
+                    ? 'Offline (local saved)'
+                    : cloudSyncPhase === 'waiting_wifi'
+                      ? 'Waiting for Wi-Fi'
+                      : formatCloudSyncAge(cloudLastSyncedAt)}
+              </span>
+            )}
+          </div>
+
+          {!cloudConnected ? (
+            <div className="settings-account-signedout">
+              <span className="settings-danger-desc">
+                Optional: sign in with Google to back up your edits, presets, settings, and
+                optionally original photos across devices.
+              </span>
+              <button
+                type="button"
+                id="google-signin-btn"
+                className="gsi-material-button"
+                disabled={cloudAuthStatus === 'signing_in'}
+                onPointerDown={() => preloadGisScript()}
+                onClick={onGoogleSignIn}
+              >
+                <span className="gsi-material-button-icon" aria-hidden="true">
+                  <svg viewBox="0 0 48 48">
+                    <path
+                      fill="#EA4335"
+                      d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                    />
+                    <path
+                      fill="#4285F4"
+                      d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                    />
+                  </svg>
+                </span>
+                <span className="gsi-material-button-contents">
+                  {cloudAuthStatus === 'signing_in' ? 'Signing in…' : 'Sign in with Google'}
+                </span>
+              </button>
+              {cloudError && (
+                <div className="settings-cloud-error" role="alert">
+                  <span>{cloudError}</span>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="settings-account-connected">
+              <div className="settings-account-profile">
+                {cloudProfile?.picture ? (
+                  <img
+                    src={cloudProfile.picture}
+                    alt={cloudProfile.name || 'Google profile'}
+                    className="settings-account-avatar"
+                    referrerPolicy="no-referrer"
+                    width={40}
+                    height={40}
+                  />
+                ) : (
+                  <div className="settings-account-avatar settings-account-avatar-fallback" aria-hidden="true">
+                    {initials}
+                  </div>
+                )}
+                <div className="settings-account-identity">
+                  <strong className="settings-account-name">
+                    {cloudProfile?.name || 'Google Account'}
+                  </strong>
+                  {cloudProfile?.email && (
+                    <span className="settings-account-email">{cloudProfile.email}</span>
+                  )}
+                </div>
+                {cloudAuthStatus === 'needs_reconnect' && (
+                  <button
+                    type="button"
+                    id="settings-cloud-reconnect-btn"
+                    className="btn btn-primary btn-compact"
+                    onPointerDown={() => preloadGisScript()}
+                    onClick={onGoogleReconnect}
+                  >
+                    Reconnect
+                  </button>
+                )}
+              </div>
+
+              <div className="settings-toggle-row">
+                <div className="settings-toggle-text">
+                  <span className="batch-option-label">Back up original photos</span>
+                  <span className="settings-danger-desc">
+                    Upload full original files to Google Drive (one at a time)
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  id="settings-cloud-originals-toggle"
+                  className={
+                    settings.cloudBackupOriginals
+                      ? 'mask-toggle-btn is-active'
+                      : 'mask-toggle-btn'
+                  }
+                  role="switch"
+                  aria-checked={settings.cloudBackupOriginals}
+                  aria-label="Back up original photos"
+                  onClick={() =>
+                    onUpdateSettings({
+                      ...settings,
+                      cloudBackupOriginals: !settings.cloudBackupOriginals,
+                      updatedAt: Date.now(),
+                    })
+                  }
+                >
+                  {settings.cloudBackupOriginals ? 'On' : 'Off'}
+                </button>
+              </div>
+
+              <div className="settings-toggle-row">
+                <div className="settings-toggle-text">
+                  <span className="batch-option-label">Wi-Fi only</span>
+                  <span className="settings-danger-desc">
+                    Pause automatic photo uploads on cellular connections
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  id="settings-cloud-wifi-toggle"
+                  className={
+                    settings.cloudWifiOnly ? 'mask-toggle-btn is-active' : 'mask-toggle-btn'
+                  }
+                  role="switch"
+                  aria-checked={settings.cloudWifiOnly}
+                  aria-label="Wi-Fi only"
+                  onClick={() =>
+                    onUpdateSettings({
+                      ...settings,
+                      cloudWifiOnly: !settings.cloudWifiOnly,
+                      updatedAt: Date.now(),
+                    })
+                  }
+                >
+                  {settings.cloudWifiOnly ? 'On' : 'Off'}
+                </button>
+              </div>
+
+              <div className="settings-cloud-usage" id="settings-cloud-usage-line">
+                {cloudUsage ? (
+                  <span>
+                    App cloud data: <strong>{formatCloudBytes(cloudUsage.appBytes)}</strong>
+                    {cloudUsage.driveFreeBytes !== null
+                      ? ` • ${formatCloudBytes(cloudUsage.driveFreeBytes)} free in Drive`
+                      : ''}
+                  </span>
+                ) : (
+                  <span>App cloud data: Tap Sync now to check usage</span>
+                )}
+              </div>
+
+              {cloudTransferProgress && (
+                <div className="settings-cloud-progress" role="status">
+                  <div className="settings-cloud-progress-head">
+                    <span className="settings-cloud-progress-title">
+                      {cloudSyncPhase === 'restoring' ? 'Downloading' : 'Uploading'}{' '}
+                      {cloudTransferProgress.currentIndex} of {cloudTransferProgress.totalCount}:{' '}
+                      {cloudTransferProgress.currentName}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-compact"
+                      onClick={onCloudCancelTransfer}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                  <div className="batch-progress-track">
+                    <div
+                      className="batch-progress-fill"
+                      style={{ width: `${Math.max(2, Math.min(100, cloudTransferProgress.pct))}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {cloudError && (
+                <div className="settings-cloud-error" role="alert">
+                  <span>{cloudError}</span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-compact"
+                    onPointerDown={() => {
+                      if (cloudAuthStatus === 'needs_reconnect') preloadGisScript();
+                    }}
+                    onClick={
+                      cloudAuthStatus === 'needs_reconnect'
+                        ? onGoogleReconnect
+                        : onCloudRetryUpload
+                    }
+                  >
+                    {cloudAuthStatus === 'needs_reconnect' ? 'Reconnect' : 'Retry'}
+                  </button>
+                </div>
+              )}
+
+              <div className="settings-cloud-actions">
+                <button
+                  type="button"
+                  id="settings-cloud-sync-btn"
+                  className="btn btn-secondary settings-backup-btn"
+                  disabled={isBusy}
+                  onClick={onCloudSyncNow}
+                >
+                  <span>{isBusy ? 'Syncing…' : 'Sync now'}</span>
+                </button>
+                {cloudOnlyCount > 0 ? (
+                  <button
+                    type="button"
+                    id="settings-cloud-restore-all-btn"
+                    className="btn btn-primary settings-backup-btn"
+                    disabled={isBusy}
+                    onClick={onCloudRestoreAll}
+                  >
+                    <span>Restore all ({cloudOnlyCount})</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    id="settings-google-signout-btn"
+                    className="btn btn-secondary settings-backup-btn"
+                    disabled={isBusy}
+                    onClick={onGoogleSignOut}
+                  >
+                    <span>Sign out</span>
+                  </button>
+                )}
+              </div>
+
+              {cloudOnlyCount > 0 && (
+                <button
+                  type="button"
+                  id="settings-google-signout-secondary-btn"
+                  className="btn btn-secondary settings-backup-btn"
+                  disabled={isBusy}
+                  onClick={onGoogleSignOut}
+                >
+                  <span>Sign out</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                id="settings-delete-cloud-btn"
+                className="btn btn-danger settings-clear-btn"
+                disabled={isBusy}
+                onClick={onDeleteCloudData}
+              >
+                Delete my cloud data
+              </button>
+            </div>
+          )}
+
+          <p className="settings-danger-desc settings-cloud-disclosure">
+            Your edits and photos are stored in a hidden app folder in your own Google Drive. Only
+            this app can read them, and the developer cannot see them. You can remove them any time
+            here or in Google account settings &gt; Manage third-party access.
+          </p>
+        </section>
 
         <div className="settings-backup-box" id="settings-backup-section">
           <div className="settings-backup-text">
@@ -265,7 +629,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       data-backup-save-method={m.key}
                       role="radio"
                       aria-checked={active}
-                      onClick={() => onUpdateSettings({ ...settings, backupSaveMethod: m.key })}
+                      onClick={() =>
+                        onUpdateSettings({
+                          ...settings,
+                          backupSaveMethod: m.key,
+                          updatedAt: Date.now(),
+                        })
+                      }
                     >
                       {m.label}
                     </button>
@@ -380,6 +750,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <span className="settings-about-note">
                 Completely free to use — no subscriptions, ads, or watermarks on your photos.
               </span>
+              <div className="settings-about-links">
+                <a
+                  href="./privacy.html"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="settings-about-link"
+                >
+                  Privacy Policy
+                </a>
+                <a
+                  href="./about.html"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="settings-about-link"
+                >
+                  About
+                </a>
+              </div>
             </div>
           </div>
         </section>

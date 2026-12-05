@@ -6,12 +6,20 @@ export type EditorTabKey =
   | 'grading'
   | 'hsl'
   | 'curve'
+  | 'geometry'
   | 'masks'
   | 'spot'
   | 'crop'
+  | 'text'
   | 'presets'
   | 'snapshots'
   | 'history';
+
+/** Tools that support interactive pending-action sessions (Apply commits 1 Undo step, Cancel discards). */
+export type PendingToolKey = 'crop' | 'geometry' | 'masks' | 'spot' | 'text';
+
+export type ViewportTier = 'phone' | 'tablet' | 'desktop';
+export type PhoneSheetState = 'collapsed' | 'half' | 'full';
 
 export type HslColorKey =
   | 'red'
@@ -116,6 +124,53 @@ export interface SpotItem {
   opacity: number;
 }
 
+export type TextAlign = 'left' | 'center' | 'right';
+
+export interface TextLayer {
+  id: string;
+  text: string;
+  visible: boolean;
+  /** Normalized anchor center in source photo UV space (0..1 across original photo width/height). */
+  x: number;
+  y: number;
+  /** Relative font size as a fraction of the source photo short edge (e.g. 0.065 = 6.5%). */
+  fontSize: number;
+  /** Degrees in source photo space (counteracts photo rotation+straighten when added so text starts upright). */
+  rotation: number;
+  fontId: string;
+  color: string;
+  /** Text fill/stroke opacity (0..100). */
+  opacity: number;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  align: TextAlign;
+  /** Extra spacing between graphemes in em units (-0.08..0.6). */
+  letterSpacing: number;
+  /** Line height multiplier (0.8..2.6). */
+  lineHeight: number;
+  shadowEnabled: boolean;
+  shadowColor: string;
+  /** Shadow blur relative to font size (0..60). */
+  shadowBlur: number;
+  /** Shadow X offset relative to font size (-50..50). */
+  shadowOffsetX: number;
+  /** Shadow Y offset relative to font size (-50..50). */
+  shadowOffsetY: number;
+  outlineEnabled: boolean;
+  outlineColor: string;
+  /** Outline stroke width relative to font size (1..30). */
+  outlineWidth: number;
+  boxEnabled: boolean;
+  boxColor: string;
+  /** Background box opacity (0..100). */
+  boxOpacity: number;
+  /** Background box corner radius relative to font size (0..100). */
+  boxRadius: number;
+  /** Background box padding relative to font size (0..100). */
+  boxPadding: number;
+}
+
 export type CropAspectKey =
   | 'free'
   | 'original'
@@ -189,6 +244,7 @@ export interface EditState {
   crop: CropState;
   rotation: number;
   straighten: number;
+  textLayers: TextLayer[];
 }
 
 export type PhotoFlag = 'none' | 'picked' | 'rejected';
@@ -231,6 +287,8 @@ export interface PhotoRecord {
   sortDateTaken?: number;
   editState: EditState | Partial<EditState>;
   hasEdits: boolean;
+  /** True when metadata + edits were restored from Drive library.json and original file is not yet downloaded locally. */
+  cloudOnly?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -284,6 +342,48 @@ export interface AppSettings {
   removeMetadata: boolean;
   showHistogram: boolean;
   backupSaveMethod: BackupSaveMethod;
+  cloudBackupOriginals: boolean;
+  cloudWifiOnly: boolean;
+  updatedAt?: number;
+}
+
+export interface GoogleUserProfile {
+  name: string;
+  email: string;
+  picture: string;
+}
+
+export type CloudAuthStatus =
+  | 'signed_out'
+  | 'signing_in'
+  | 'connected'
+  | 'needs_reconnect';
+
+export type CloudSyncPhase =
+  | 'idle'
+  | 'syncing_library'
+  | 'uploading'
+  | 'restoring'
+  | 'deleting'
+  | 'waiting_wifi'
+  | 'offline'
+  | 'error';
+
+export interface CloudTransferProgress {
+  currentIndex: number;
+  totalCount: number;
+  currentName: string;
+  bytesDone: number;
+  bytesTotal: number;
+  pct: number;
+}
+
+export interface CloudStorageUsage {
+  appBytes: number;
+  appFileCount: number;
+  driveFreeBytes: number | null;
+  driveTotalBytes: number | null;
+  checkedAt: number;
 }
 
 export interface BatchExportOptions {

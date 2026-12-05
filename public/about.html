@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0d10" />
+    <title>About — VSE Photo Editor</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b0d10;
+        --surface: #14171c;
+        --border: rgba(255, 255, 255, 0.1);
+        --text: #f3f5f8;
+        --muted: #a6b0bf;
+        --accent: #38bdf8;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.6;
+        padding: 24px 16px 48px;
+      }
+      main {
+        max-width: 720px;
+        margin: 0 auto;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 24px;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 18px;
+        border-bottom: 1px solid var(--border);
+        padding-bottom: 14px;
+      }
+      img {
+        width: 44px;
+        height: 44px;
+        border-radius: 10px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 1.3rem;
+      }
+      h2 {
+        margin: 22px 0 8px;
+        font-size: 1.02rem;
+        color: var(--accent);
+      }
+      p,
+      li {
+        color: var(--muted);
+        font-size: 0.94rem;
+      }
+      ul {
+        padding-left: 20px;
+      }
+      a {
+        color: var(--accent);
+        text-decoration: none;
+      }
+      a:hover {
+        text-decoration: underline;
+      }
+      .links {
+        display: flex;
+        gap: 16px;
+        margin-top: 20px;
+        flex-wrap: wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="./icons/icon-192.png" alt="VSE Photo Editor icon" />
+        <div>
+          <h1>VSE Photo Editor</h1>
+          <div style="font-size: 0.84rem; color: #38bdf8; font-weight: 600">
+            Developed by VSE DEVELOPER • Version 1.0
+          </div>
+        </div>
+      </header>
+
+      <p>
+        VSE Photo Editor is a non-destructive, offline-capable darkroom photo editor designed for
+        fast mobile and desktop workflows. Every adjustment runs directly in your browser using
+        GPU-accelerated WebGL shaders with a Canvas 2D fallback.
+      </p>
+
+      <h2>Key Features</h2>
+      <ul>
+        <li>
+          <strong>Non-Destructive Adjustments</strong>: Light, White Balance &amp; Eyedropper, HSL
+          Color Mixer, Tone Curve, Color Grading wheels, Detail &amp; Noise Reduction, Effects,
+          Linear/Radial/Brush Masks, Heal/Clone Spot Removal, and Crop/Rotate/Straighten.
+        </li>
+        <li>
+          <strong>Wide Format Support</strong>: Imports and exports JPEG, PNG, WebP, TIFF, PSD, HEIC,
+          and Camera RAW formats (DNG, CR2, CR3, NEF, ARW, ORF, RW2, RAF).
+        </li>
+        <li>
+          <strong>Library, Albums &amp; Backups</strong>: Organize photos with albums, ratings,
+          flags, search, filters, local JSON/ZIP backups, and optional private Google Drive cloud
+          backup inside your own hidden app folder.
+        </li>
+      </ul>
+
+      <p>Completely free to use — no subscriptions, ads, or watermarks on your photos.</p>
+
+      <div class="links">
+        <a href="./">Back to VSE Photo Editor</a>
+        <a href="./privacy.html">Privacy Policy</a>
+      </div>
+    </main>
+  </body>
+</html>

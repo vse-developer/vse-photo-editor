@@ -1,17 +1,38 @@
 import React from 'react';
 import { EditorTopBar } from './EditorTopBar';
 import { EditorStage } from './EditorStage';
+import { PreviewBottomBar } from './PreviewBottomBar';
 import { ControlDeck } from './ControlDeck';
-import type { EditorTabKey } from '../../types/editor';
+import { DesktopLeftPanel } from './DesktopLeftPanel';
+import {
+  DesktopRightPanel,
+  type RightToolSectionItem,
+  type RightToolSectionKey,
+} from './DesktopRightPanel';
+import { HistogramDock } from './HistogramDock';
+import type {
+  AlbumRecord,
+  EditorTabKey,
+  PendingToolKey,
+  PhoneSheetState,
+  PhotoRecord,
+  ViewportTier,
+} from '../../types/editor';
 
 interface EditorViewProps {
   visible: boolean;
+  viewportTier: ViewportTier;
   hasPhoto: boolean;
   hasEdits: boolean;
   canUndo: boolean;
   canRedo: boolean;
   hasCopiedEdits: boolean;
   menuOpen: boolean;
+  isMaximized: boolean;
+  leftPanelOpen: boolean;
+  rightPanelOpen: boolean;
+  phoneSheetState: PhoneSheetState;
+  phonePanelHidden: boolean;
   isComparingOriginal: boolean;
   isShowingOriginalImg: boolean;
   originalFileUrl: string | null;
@@ -23,7 +44,19 @@ interface EditorViewProps {
   dimensionsLabel: string;
   autosaveVisible: boolean;
   activeTab: EditorTabKey;
-  showHistogram: boolean;
+  lastUsedTool: EditorTabKey;
+  activeOverlayTool: PendingToolKey | null;
+  geometryAngleDeg: number;
+  focusedDesktopTool: RightToolSectionKey;
+  desktopOpenSections: Record<RightToolSectionKey, boolean>;
+  hasPendingForTab: (tab: EditorTabKey) => boolean;
+  activePhotoRating: number;
+  activePhotoId: string | null;
+  albums: AlbumRecord[];
+  allPhotos: PhotoRecord[];
+  filteredPhotos: PhotoRecord[];
+  activeAlbumId: string | null;
+  thumbUrls: Map<string, string>;
   histogramCollapsed: boolean;
   hasShadowClipping: boolean;
   hasHighlightClipping: boolean;
@@ -42,15 +75,24 @@ interface EditorViewProps {
   cropOverlayRef: React.RefObject<HTMLDivElement | null>;
   cropShadeBoxRef: React.RefObject<HTMLDivElement | null>;
   cropBoxRef: React.RefObject<HTMLDivElement | null>;
+  geometryOverlayRef: React.RefObject<HTMLDivElement | null>;
   clippingOverlayRef: React.RefObject<HTMLCanvasElement | null>;
   maskOverlayRef: React.RefObject<HTMLCanvasElement | null>;
   spotOverlayRef: React.RefObject<HTMLCanvasElement | null>;
+  textOverlayRef: React.RefObject<HTMLCanvasElement | null>;
   wbPickerOverlayRef: React.RefObject<HTMLDivElement | null>;
   wbLoupeRef: React.RefObject<HTMLCanvasElement | null>;
   histogramCanvasRef: React.RefObject<HTMLCanvasElement | null>;
   onBackToLibrary: () => void;
   onUndo: () => void;
   onRedo: () => void;
+  onToggleMaximize: () => void;
+  onToggleLeftPanel: () => void;
+  onToggleRightPanel: () => void;
+  onChangePhoneSheetState: (next: PhoneSheetState) => void;
+  onRatePhoto: (star: number) => void;
+  onSelectAlbum: (albumId: string | null) => void;
+  onSelectPhotoFromLeftPanel: (photo: PhotoRecord) => void;
   onToggleMenu: () => void;
   onCopyEdits: () => void;
   onPasteEdits: () => void;
@@ -74,6 +116,9 @@ interface EditorViewProps {
   onSpotPointerDown: (e: React.PointerEvent<HTMLCanvasElement>) => void;
   onSpotPointerMove: (e: React.PointerEvent<HTMLCanvasElement>) => void;
   onSpotPointerUp: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onTextPointerDown: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onTextPointerMove: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onTextPointerUp: (e: React.PointerEvent<HTMLCanvasElement>) => void;
   onWbPointerDown: (e: React.PointerEvent<HTMLDivElement>) => void;
   onWbPointerMove: (e: React.PointerEvent<HTMLDivElement>) => void;
   onWbPointerUp: (e: React.PointerEvent<HTMLDivElement>) => void;
@@ -86,17 +131,34 @@ interface EditorViewProps {
   onToggleShadowClipping: () => void;
   onToggleHighlightClipping: () => void;
   onSelectTab: (tab: EditorTabKey) => void;
+  onApplyTool: (tab: EditorTabKey) => void;
+  onCancelPendingTool: (tab: PendingToolKey) => void;
+  onToggleDesktopSection: (key: RightToolSectionKey) => void;
+  onFocusDesktopSection: (key: RightToolSectionKey) => void;
+  onInteractDesktopSection: (key: RightToolSectionKey) => void;
+  onApplyDesktopSection: (key: RightToolSectionKey) => void;
+  onCancelDesktopSection: (key: PendingToolKey) => void;
+  desktopToolSections: RightToolSectionItem[];
+  presetsPanelNode: React.ReactNode;
+  snapshotsPanelNode: React.ReactNode;
+  historyPanelNode: React.ReactNode;
   children: React.ReactNode;
 }
 
 export const EditorView: React.FC<EditorViewProps> = ({
   visible,
+  viewportTier,
   hasPhoto,
   hasEdits,
   canUndo,
   canRedo,
   hasCopiedEdits,
   menuOpen,
+  isMaximized,
+  leftPanelOpen,
+  rightPanelOpen,
+  phoneSheetState,
+  phonePanelHidden,
   isComparingOriginal,
   isShowingOriginalImg,
   originalFileUrl,
@@ -108,7 +170,19 @@ export const EditorView: React.FC<EditorViewProps> = ({
   dimensionsLabel,
   autosaveVisible,
   activeTab,
-  showHistogram,
+  lastUsedTool,
+  activeOverlayTool,
+  geometryAngleDeg,
+  focusedDesktopTool,
+  desktopOpenSections,
+  hasPendingForTab,
+  activePhotoRating,
+  activePhotoId,
+  albums,
+  allPhotos,
+  filteredPhotos,
+  activeAlbumId,
+  thumbUrls,
   histogramCollapsed,
   hasShadowClipping,
   hasHighlightClipping,
@@ -127,15 +201,24 @@ export const EditorView: React.FC<EditorViewProps> = ({
   cropOverlayRef,
   cropShadeBoxRef,
   cropBoxRef,
+  geometryOverlayRef,
   clippingOverlayRef,
   maskOverlayRef,
   spotOverlayRef,
+  textOverlayRef,
   wbPickerOverlayRef,
   wbLoupeRef,
   histogramCanvasRef,
   onBackToLibrary,
   onUndo,
   onRedo,
+  onToggleMaximize,
+  onToggleLeftPanel,
+  onToggleRightPanel,
+  onChangePhoneSheetState,
+  onRatePhoto,
+  onSelectAlbum,
+  onSelectPhotoFromLeftPanel,
   onToggleMenu,
   onCopyEdits,
   onPasteEdits,
@@ -159,6 +242,9 @@ export const EditorView: React.FC<EditorViewProps> = ({
   onSpotPointerDown,
   onSpotPointerMove,
   onSpotPointerUp,
+  onTextPointerDown,
+  onTextPointerMove,
+  onTextPointerUp,
   onWbPointerDown,
   onWbPointerMove,
   onWbPointerUp,
@@ -171,19 +257,50 @@ export const EditorView: React.FC<EditorViewProps> = ({
   onToggleShadowClipping,
   onToggleHighlightClipping,
   onSelectTab,
+  onApplyTool,
+  onCancelPendingTool,
+  onToggleDesktopSection,
+  onFocusDesktopSection,
+  onInteractDesktopSection,
+  onApplyDesktopSection,
+  onCancelDesktopSection,
+  desktopToolSections,
+  presetsPanelNode,
+  snapshotsPanelNode,
+  historyPanelNode,
   children,
 }) => {
+  const isPhone = viewportTier === 'phone';
+  const isTablet = viewportTier === 'tablet';
+  const isDesktop = viewportTier === 'desktop';
+
+  // Floating Apply/Cancel over the photo when the bottom sheet is minimized while a pending tool is active
+  const floatingPendingTool =
+    isPhone && phoneSheetState === 'collapsed' && activeOverlayTool ? activeOverlayTool : null;
+
+  const shellClasses = [
+    'app-shell',
+    'editor-app-shell',
+    `is-tier-${viewportTier}`,
+    isMaximized ? 'is-maximized' : '',
+    visible ? '' : 'is-hidden',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   return (
-    <div className={visible ? 'app-shell' : 'app-shell is-hidden'} id="editor-view">
+    <div className={shellClasses} id="editor-view">
       <EditorTopBar
         hasPhoto={hasPhoto}
         canUndo={canUndo}
         canRedo={canRedo}
         hasCopiedEdits={hasCopiedEdits}
         menuOpen={menuOpen}
+        isMaximized={isMaximized}
         onBackToLibrary={onBackToLibrary}
         onUndo={onUndo}
         onRedo={onRedo}
+        onToggleMaximize={onToggleMaximize}
         onToggleMenu={onToggleMenu}
         onCopyEdits={onCopyEdits}
         onPasteEdits={onPasteEdits}
@@ -192,83 +309,173 @@ export const EditorView: React.FC<EditorViewProps> = ({
         onExport={onExport}
       />
 
-      <EditorStage
-        stageRef={stageRef}
-        canvasWrapperRef={canvasWrapperRef}
-        editorCanvasRef={editorCanvasRef}
-        zoomDetailCanvasRef={zoomDetailCanvasRef}
-        originalCompareImgRef={originalCompareImgRef}
-        cropOverlayRef={cropOverlayRef}
-        cropShadeBoxRef={cropShadeBoxRef}
-        cropBoxRef={cropBoxRef}
-        clippingOverlayRef={clippingOverlayRef}
-        maskOverlayRef={maskOverlayRef}
-        spotOverlayRef={spotOverlayRef}
-        wbPickerOverlayRef={wbPickerOverlayRef}
-        wbLoupeRef={wbLoupeRef}
-        hasPhoto={hasPhoto}
-        isComparingOriginal={isComparingOriginal}
-        isShowingOriginalImg={isShowingOriginalImg}
-        originalFileUrl={originalFileUrl}
-        rawPreviewOnly={rawPreviewOnly}
-        rawProgressVisible={rawProgressVisible}
-        rawProgressText={rawProgressText}
-        rawProgressPct={rawProgressPct}
-        isWbEyedropperActive={isWbEyedropperActive}
-        onCancelWbEyedropper={onCancelWbEyedropper}
-        zoomControlVisible={zoomControlVisible}
-        zoomMode={zoomMode}
-        zoomPct={zoomPct}
-        zoomIndicatorLabel={zoomIndicatorLabel}
-        zoomPopoverOpen={zoomPopoverOpen}
-        onToggleZoomPopover={onToggleZoomPopover}
-        onZoomSliderChange={onZoomSliderChange}
-        onApplyCustomZoomPct={onApplyCustomZoomPct}
-        onSelectZoomPreset={onSelectZoomPreset}
-        onStagePointerDown={onStagePointerDown}
-        onStagePointerMove={onStagePointerMove}
-        onStagePointerUp={onStagePointerUp}
-        onStageWheel={onStageWheel}
-        onCropPointerDown={onCropPointerDown}
-        onMaskPointerDown={onMaskPointerDown}
-        onMaskPointerMove={onMaskPointerMove}
-        onMaskPointerUp={onMaskPointerUp}
-        onMaskPointerLeave={onMaskPointerLeave}
-        onSpotPointerDown={onSpotPointerDown}
-        onSpotPointerMove={onSpotPointerMove}
-        onSpotPointerUp={onSpotPointerUp}
-        onWbPointerDown={onWbPointerDown}
-        onWbPointerMove={onWbPointerMove}
-        onWbPointerUp={onWbPointerUp}
-        onWbPointerCancel={onWbPointerCancel}
-      />
+      <div className="editor-workspace">
+        {isDesktop && !isMaximized && (
+          <DesktopLeftPanel
+            open={leftPanelOpen}
+            onToggleOpen={onToggleLeftPanel}
+            albums={albums}
+            allPhotos={allPhotos}
+            filteredPhotos={filteredPhotos}
+            activeAlbumId={activeAlbumId}
+            activePhotoId={activePhotoId}
+            thumbUrls={thumbUrls}
+            onSelectAlbum={onSelectAlbum}
+            onSelectPhoto={onSelectPhotoFromLeftPanel}
+            presetsContent={presetsPanelNode}
+            snapshotsContent={snapshotsPanelNode}
+            historyContent={historyPanelNode}
+          />
+        )}
 
-      <ControlDeck
-        hasPhoto={hasPhoto}
-        hasEdits={hasEdits}
-        isComparingOriginal={isComparingOriginal}
-        isShowingOriginalImg={isShowingOriginalImg}
-        dimensionsLabel={dimensionsLabel}
-        autosaveVisible={autosaveVisible}
-        activeTab={activeTab}
-        showHistogram={showHistogram}
-        histogramCollapsed={histogramCollapsed}
-        histogramCanvasRef={histogramCanvasRef}
-        hasShadowClipping={hasShadowClipping}
-        hasHighlightClipping={hasHighlightClipping}
-        showShadowClipping={showShadowClipping}
-        showHighlightClipping={showHighlightClipping}
-        onCompareStart={onCompareStart}
-        onCompareEnd={onCompareEnd}
-        onToggleShowOriginal={onToggleShowOriginal}
-        onResetAll={onResetAll}
-        onToggleHistogramCollapse={onToggleHistogramCollapse}
-        onToggleShadowClipping={onToggleShadowClipping}
-        onToggleHighlightClipping={onToggleHighlightClipping}
-        onSelectTab={onSelectTab}
-      >
-        {children}
-      </ControlDeck>
+        <div className="editor-center-column">
+          <EditorStage
+            stageRef={stageRef}
+            canvasWrapperRef={canvasWrapperRef}
+            editorCanvasRef={editorCanvasRef}
+            zoomDetailCanvasRef={zoomDetailCanvasRef}
+            originalCompareImgRef={originalCompareImgRef}
+            cropOverlayRef={cropOverlayRef}
+            cropShadeBoxRef={cropShadeBoxRef}
+            cropBoxRef={cropBoxRef}
+            geometryOverlayRef={geometryOverlayRef}
+            clippingOverlayRef={clippingOverlayRef}
+            maskOverlayRef={maskOverlayRef}
+            spotOverlayRef={spotOverlayRef}
+            textOverlayRef={textOverlayRef}
+            wbPickerOverlayRef={wbPickerOverlayRef}
+            wbLoupeRef={wbLoupeRef}
+            hasPhoto={hasPhoto}
+            isComparingOriginal={isComparingOriginal}
+            isShowingOriginalImg={isShowingOriginalImg}
+            isMaximized={isMaximized}
+            geometryAngleDeg={geometryAngleDeg}
+            floatingPendingTool={floatingPendingTool}
+            originalFileUrl={originalFileUrl}
+            rawPreviewOnly={rawPreviewOnly}
+            rawProgressVisible={rawProgressVisible}
+            rawProgressText={rawProgressText}
+            rawProgressPct={rawProgressPct}
+            isWbEyedropperActive={isWbEyedropperActive}
+            onCancelWbEyedropper={onCancelWbEyedropper}
+            onToggleMaximize={onToggleMaximize}
+            onApplyFloatingPendingTool={onApplyTool}
+            onCancelFloatingPendingTool={onCancelPendingTool}
+            onStagePointerDown={onStagePointerDown}
+            onStagePointerMove={onStagePointerMove}
+            onStagePointerUp={onStagePointerUp}
+            onStageWheel={onStageWheel}
+            onCropPointerDown={onCropPointerDown}
+            onMaskPointerDown={onMaskPointerDown}
+            onMaskPointerMove={onMaskPointerMove}
+            onMaskPointerUp={onMaskPointerUp}
+            onMaskPointerLeave={onMaskPointerLeave}
+            onSpotPointerDown={onSpotPointerDown}
+            onSpotPointerMove={onSpotPointerMove}
+            onSpotPointerUp={onSpotPointerUp}
+            onTextPointerDown={onTextPointerDown}
+            onTextPointerMove={onTextPointerMove}
+            onTextPointerUp={onTextPointerUp}
+            onWbPointerDown={onWbPointerDown}
+            onWbPointerMove={onWbPointerMove}
+            onWbPointerUp={onWbPointerUp}
+            onWbPointerCancel={onWbPointerCancel}
+          />
+
+          <PreviewBottomBar
+            hasPhoto={hasPhoto}
+            hasEdits={hasEdits}
+            rating={activePhotoRating}
+            dimensionsLabel={dimensionsLabel}
+            autosaveVisible={autosaveVisible}
+            isComparingOriginal={isComparingOriginal}
+            isShowingOriginalImg={isShowingOriginalImg}
+            isMaximized={isMaximized || (isPhone && phonePanelHidden)}
+            zoomControlVisible={zoomControlVisible}
+            zoomMode={zoomMode}
+            zoomPct={zoomPct}
+            zoomIndicatorLabel={zoomIndicatorLabel}
+            zoomPopoverOpen={zoomPopoverOpen}
+            onRatePhoto={onRatePhoto}
+            onToggleZoomPopover={onToggleZoomPopover}
+            onZoomSliderChange={onZoomSliderChange}
+            onApplyCustomZoomPct={onApplyCustomZoomPct}
+            onSelectZoomPreset={onSelectZoomPreset}
+            onCompareStart={onCompareStart}
+            onCompareEnd={onCompareEnd}
+            onToggleShowOriginal={onToggleShowOriginal}
+            onResetAll={onResetAll}
+            onToggleMaximize={onToggleMaximize}
+          />
+        </div>
+
+        {(isDesktop || isTablet) && !isMaximized && (
+          <DesktopRightPanel
+            open={rightPanelOpen}
+            isTabletOnly={isTablet}
+            focusedDesktopTool={focusedDesktopTool}
+            openSections={desktopOpenSections}
+            activeOverlayTool={activeOverlayTool}
+            hasPhoto={hasPhoto}
+            hasEdits={hasEdits}
+            hasPendingForTab={hasPendingForTab}
+            histogramNode={
+              <HistogramDock
+                visible={true}
+                collapsed={histogramCollapsed}
+                hasPhoto={hasPhoto}
+                histogramCanvasRef={histogramCanvasRef}
+                hasShadowClipping={hasShadowClipping}
+                hasHighlightClipping={hasHighlightClipping}
+                showShadowClipping={showShadowClipping}
+                showHighlightClipping={showHighlightClipping}
+                onToggleCollapse={onToggleHistogramCollapse}
+                onToggleShadowClipping={onToggleShadowClipping}
+                onToggleHighlightClipping={onToggleHighlightClipping}
+              />
+            }
+            sections={desktopToolSections}
+            tabletExtraPanels={{
+              presets: presetsPanelNode,
+              snapshots: snapshotsPanelNode,
+              history: historyPanelNode,
+            }}
+            onToggleOpen={onToggleRightPanel}
+            onResetAll={onResetAll}
+            onToggleSection={onToggleDesktopSection}
+            onFocusAndOpenSection={onFocusDesktopSection}
+            onInteractSection={onInteractDesktopSection}
+            onApplySection={onApplyDesktopSection}
+            onCancelSection={onCancelDesktopSection}
+          />
+        )}
+      </div>
+
+      {isPhone && !isMaximized && (
+        <ControlDeck
+          hasPhoto={hasPhoto}
+          activeTab={activeTab}
+          lastUsedTool={lastUsedTool}
+          sheetState={phoneSheetState}
+          panelHidden={phonePanelHidden}
+          histogramCollapsed={histogramCollapsed}
+          histogramCanvasRef={histogramCanvasRef}
+          hasShadowClipping={hasShadowClipping}
+          hasHighlightClipping={hasHighlightClipping}
+          showShadowClipping={showShadowClipping}
+          showHighlightClipping={showHighlightClipping}
+          hasPendingForTab={hasPendingForTab}
+          onChangeSheetState={onChangePhoneSheetState}
+          onToggleHistogramCollapse={onToggleHistogramCollapse}
+          onToggleShadowClipping={onToggleShadowClipping}
+          onToggleHighlightClipping={onToggleHighlightClipping}
+          onSelectTab={onSelectTab}
+          onApplyTool={onApplyTool}
+          onCancelPendingTool={onCancelPendingTool}
+        >
+          {children}
+        </ControlDeck>
+      )}
     </div>
   );
 };

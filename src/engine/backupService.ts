@@ -20,6 +20,8 @@ import {
   resolvePhotoMimeType,
 } from './imagePipeline';
 import { loadUserPresetsFromLocalStorage, sanitizeUserPreset } from './presets';
+import { ensureBundledFontsLoaded } from './textFonts';
+import { drawTextLayersOnFramedCanvas } from './textRenderer';
 import type {
   AlbumRecord,
   AppSettings,
@@ -90,6 +92,15 @@ export function loadAppSettings(): AppSettings {
           ? parsed.showHistogram
           : DEFAULT_APP_SETTINGS.showHistogram,
       backupSaveMethod,
+      cloudBackupOriginals: Boolean(parsed.cloudBackupOriginals),
+      cloudWifiOnly:
+        typeof parsed.cloudWifiOnly === 'boolean'
+          ? parsed.cloudWifiOnly
+          : DEFAULT_APP_SETTINGS.cloudWifiOnly,
+      updatedAt:
+        typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)
+          ? parsed.updatedAt
+          : undefined,
     };
   } catch {
     return { ...DEFAULT_APP_SETTINGS };
@@ -508,6 +519,9 @@ export function buildExportedSettingsPayload(settings: AppSettings): AppSettings
     removeMetadata: Boolean(settings.removeMetadata),
     showHistogram: Boolean(settings.showHistogram),
     backupSaveMethod: settings.backupSaveMethod,
+    cloudBackupOriginals: Boolean(settings.cloudBackupOriginals),
+    cloudWifiOnly: Boolean(settings.cloudWifiOnly),
+    updatedAt: settings.updatedAt,
   };
 }
 
@@ -831,6 +845,10 @@ export async function importNewPhotoFromBackupBlob(options: {
         const outCtx = outCanvas.getContext('2d');
         if (outCtx) {
           renderTransformedFrame(adjusted, tw, th, outCanvas, outCtx, true, restoredState);
+          if (Array.isArray(restoredState.textLayers) && restoredState.textLayers.length > 0) {
+            await ensureBundledFontsLoaded(restoredState.textLayers);
+            drawTextLayersOnFramedCanvas(outCanvas, outCtx, tw, th, restoredState, true);
+          }
           thumbnailBlob = await createThumbnailBlob(outCanvas, libraryThumbSize);
         }
       }

@@ -6,9 +6,11 @@ interface EditorTopBarProps {
   canRedo: boolean;
   hasCopiedEdits: boolean;
   menuOpen: boolean;
+  isMaximized: boolean;
   onBackToLibrary: () => void;
   onUndo: () => void;
   onRedo: () => void;
+  onToggleMaximize: () => void;
   onToggleMenu: () => void;
   onCopyEdits: () => void;
   onPasteEdits: () => void;
@@ -23,9 +25,11 @@ export const EditorTopBar: React.FC<EditorTopBarProps> = ({
   canRedo,
   hasCopiedEdits,
   menuOpen,
+  isMaximized,
   onBackToLibrary,
   onUndo,
   onRedo,
+  onToggleMaximize,
   onToggleMenu,
   onCopyEdits,
   onPasteEdits,
@@ -34,7 +38,7 @@ export const EditorTopBar: React.FC<EditorTopBarProps> = ({
   onExport,
 }) => {
   return (
-    <header className="top-bar editor-top-bar">
+    <header className={isMaximized ? 'top-bar editor-top-bar is-hidden' : 'top-bar editor-top-bar'}>
       <div className="top-left-group">
         <button
           type="button"
@@ -55,6 +59,7 @@ export const EditorTopBar: React.FC<EditorTopBarProps> = ({
           className="btn btn-icon-only btn-secondary"
           disabled={!canUndo}
           aria-label="Undo last edit"
+          title="Undo (Ctrl+Z)"
           onClick={onUndo}
         >
           <svg className="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -68,6 +73,7 @@ export const EditorTopBar: React.FC<EditorTopBarProps> = ({
           className="btn btn-icon-only btn-secondary"
           disabled={!canRedo}
           aria-label="Redo edit"
+          title="Redo (Ctrl+Shift+Z / Ctrl+Y)"
           onClick={onRedo}
         >
           <svg className="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -77,6 +83,19 @@ export const EditorTopBar: React.FC<EditorTopBarProps> = ({
       </div>
 
       <div className="top-actions">
+        <button
+          type="button"
+          id="top-maximize-btn"
+          className="btn btn-icon-only btn-secondary"
+          aria-label="Maximize preview"
+          title="Maximize preview (Tab)"
+          onClick={onToggleMaximize}
+        >
+          <svg className="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z" />
+          </svg>
+        </button>
+
         <div className="menu-anchor">
           <button
             type="button"

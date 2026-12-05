@@ -10,6 +10,8 @@ interface CropPanelProps {
   rotation: number;
   straighten: number;
   hasPendingChanges: boolean;
+  hideGeometry?: boolean;
+  hideApplyCancel?: boolean;
   onSelectAspect: (aspect: CropAspectKey) => void;
   onCustomRatioChange: (customW: number, customH: number) => void;
   onFlip: () => void;
@@ -43,6 +45,8 @@ export const CropPanel: React.FC<CropPanelProps> = ({
   rotation,
   straighten,
   hasPendingChanges,
+  hideGeometry = false,
+  hideApplyCancel = false,
   onSelectAspect,
   onCustomRatioChange,
   onFlip,
@@ -127,7 +131,15 @@ export const CropPanel: React.FC<CropPanelProps> = ({
           </div>
         </div>
 
-        <div className="crop-tools-row">
+        <div
+          className={
+            hideApplyCancel && hideGeometry
+              ? 'crop-tools-row is-single-col'
+              : hideGeometry
+                ? 'crop-tools-row is-three-col'
+                : 'crop-tools-row'
+          }
+        >
           <button
             type="button"
             id="crop-flip-btn"
@@ -139,65 +151,73 @@ export const CropPanel: React.FC<CropPanelProps> = ({
             <svg className="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M15 21h2v-2h-2v2zm4-12h2V7h-2v2zM3 5v14c0 1.1.9 2 2 2h4v-2H5V5h4V3H5c-1.1 0-2 .9-2 2zm16-2v2h2c0-1.1-.9-2-2-2zm-8 20h2V1h-2v22zm8-6h2v-2h-2v2zM15 5h2V3h-2v2zm4 8h2v-2h-2v2zm0 8c1.1 0 2-.9 2-2h-2v2z" />
             </svg>
-            <span>Flip</span>
+            <span>Flip Aspect</span>
           </button>
 
-          <button
-            type="button"
-            id="rotate-btn"
-            className="btn btn-secondary crop-tool-btn"
-            disabled={disabled}
-            aria-label="Rotate 90 degrees"
-            onClick={onRotate90}
-          >
-            <svg className="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M15.55 5.55L11 1v3.07C7.06 4.56 4 7.92 4 12s3.05 7.44 7 7.93v-2.02c-2.84-.48-5-2.94-5-5.91s2.16-5.43 5-5.91V10l4.55-4.45z" />
-            </svg>
-            <span id="rotate-label">{rotation === 0 ? '90°' : `${rotation}°`}</span>
-          </button>
+          {!hideGeometry && (
+            <button
+              type="button"
+              id="rotate-btn"
+              className="btn btn-secondary crop-tool-btn"
+              disabled={disabled}
+              aria-label="Rotate 90 degrees"
+              onClick={onRotate90}
+            >
+              <svg className="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M15.55 5.55L11 1v3.07C7.06 4.56 4 7.92 4 12s3.05 7.44 7 7.93v-2.02c-2.84-.48-5-2.94-5-5.91s2.16-5.43 5-5.91V10l4.55-4.45z" />
+              </svg>
+              <span id="rotate-label">{rotation === 0 ? '90°' : `${rotation}°`}</span>
+            </button>
+          )}
 
-          <button
-            type="button"
-            id="crop-cancel-btn"
-            className="btn btn-ghost crop-tool-btn"
-            disabled={disabled || !hasPendingChanges}
-            aria-label="Cancel crop changes"
-            onClick={onCancel}
-          >
-            <span>Cancel</span>
-          </button>
+          {!hideApplyCancel && (
+            <>
+              <button
+                type="button"
+                id="crop-cancel-btn"
+                className="btn btn-ghost crop-tool-btn"
+                disabled={disabled || !hasPendingChanges}
+                aria-label="Cancel crop changes"
+                onClick={onCancel}
+              >
+                <span>Cancel</span>
+              </button>
 
-          <button
-            type="button"
-            id="crop-apply-btn"
-            className={
-              hasPendingChanges
-                ? 'btn btn-primary crop-tool-btn has-pending'
-                : 'btn btn-primary crop-tool-btn'
-            }
-            disabled={disabled || !hasPendingChanges}
-            aria-label="Apply crop changes"
-            onClick={onApply}
-          >
-            <span>Apply</span>
-          </button>
+              <button
+                type="button"
+                id="crop-apply-btn"
+                className={
+                  hasPendingChanges
+                    ? 'btn btn-primary crop-tool-btn has-pending'
+                    : 'btn btn-primary crop-tool-btn'
+                }
+                disabled={disabled || !hasPendingChanges}
+                aria-label="Apply crop changes"
+                onClick={onApply}
+              >
+                <span>Apply</span>
+              </button>
+            </>
+          )}
         </div>
 
-        <SliderControl
-          id="slider-straighten"
-          label="Straighten"
-          value={straighten}
-          defaultValue={0}
-          min={-45}
-          max={45}
-          step={0.5}
-          disabled={disabled}
-          hasZeroTick
-          displayValue={formatSliderReadout('straighten', straighten)}
-          onInput={onStraightenInput}
-          onCommit={onStraightenCommit}
-          onReset={onStraightenReset}
-        />
+        {!hideGeometry && (
+          <SliderControl
+            id="slider-straighten"
+            label="Straighten"
+            value={straighten}
+            defaultValue={0}
+            min={-45}
+            max={45}
+            step={0.5}
+            disabled={disabled}
+            hasZeroTick
+            displayValue={formatSliderReadout('straighten', straighten)}
+            onInput={onStraightenInput}
+            onCommit={onStraightenCommit}
+            onReset={onStraightenReset}
+          />
+        )}
       </div>
     </section>
   );

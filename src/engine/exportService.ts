@@ -12,6 +12,8 @@ import {
   MAX_SAFE_PSD_PIXELS,
   PSD_SAFE_MAX_EDGE,
 } from './editState';
+import { ensureBundledFontsLoaded } from './textFonts';
+import { drawTextLayersOnFramedCanvas } from './textRenderer';
 import type { EditState, ExportFormat, PhotoRecord } from '../types/editor';
 import type { VseAdjustmentEngineInstance } from './shaderEngine.d';
 
@@ -242,6 +244,13 @@ export async function renderRecordToExportBlob(options: {
         editState,
         { targetOutW, targetOutH }
       );
+
+      // Draw text layers AFTER all pixel adjustments, crop, and rotation/straighten
+      // so exposure/color/detail sliders never alter text colors and typography scales to export size.
+      if (Array.isArray(editState.textLayers) && editState.textLayers.length > 0) {
+        await ensureBundledFontsLoaded(editState.textLayers);
+        drawTextLayersOnFramedCanvas(exportCanvas, exportCtx, engineW, engineH, editState, true);
+      }
 
       let blob: Blob;
       let actualFormat = targetFormat;

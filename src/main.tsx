@@ -12,3 +12,12 @@ if (rootEl) {
     </React.StrictMode>
   );
 }
+
+// Register offline service worker so bundled fonts and app shell are cached locally
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(() => {
+      // Ignore registration failure in unsupported embedded contexts
+    });
+  });
+}

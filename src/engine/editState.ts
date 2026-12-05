@@ -1,4 +1,5 @@
 import { curveUtils, maskUtils, spotUtils } from './index';
+import { getTextFontDef, MAX_TEXT_LAYERS } from './textFonts';
 import type {
   AppSettings,
   CopiedEditsPayload,
@@ -13,7 +14,10 @@ import type {
   HslPropKey,
   HslState,
   MaskItem,
+  PendingToolKey,
   SpotItem,
+  TextAlign,
+  TextLayer,
   WbPresetKey,
 } from '../types/editor';
 
@@ -200,6 +204,28 @@ export const PRESET_THUMB_SIZE = 120;
 export const MIN_CROP_SIZE = 0.1;
 export const MAX_HISTORY_STEPS = 60;
 
+export const TEXT_LIMITS = {
+  minFontSize: 0.015,
+  maxFontSize: 0.45,
+  defaultFontSize: 0.075,
+  minOpacity: 0,
+  maxOpacity: 100,
+  minLetterSpacing: -0.08,
+  maxLetterSpacing: 0.6,
+  minLineHeight: 0.8,
+  maxLineHeight: 2.6,
+  minShadowBlur: 0,
+  maxShadowBlur: 60,
+  minShadowOffset: -50,
+  maxShadowOffset: 50,
+  minOutlineWidth: 1,
+  maxOutlineWidth: 30,
+  minBoxRadius: 0,
+  maxBoxRadius: 100,
+  minBoxPadding: 0,
+  maxBoxPadding: 100,
+} as const;
+
 export const ZOOM_SLIDER_MIN_PCT = 10;
 export const ZOOM_SLIDER_MAX_PCT = 800;
 export const ZOOM_INPUT_MIN_PCT = 5;
@@ -210,8 +236,10 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   exportFormat: 'jpeg',
   exportQuality: 92,
   removeMetadata: false,
-  showHistogram: true,
+  showHistogram: false,
   backupSaveMethod: 'ask',
+  cloudBackupOriginals: false,
+  cloudWifiOnly: true,
 };
 
 export function generateId(prefix = 'id'): string {
@@ -384,6 +412,119 @@ export function normalizeWbPresetKey(raw: unknown): WbPresetKey {
     : 'as_shot';
 }
 
+export function sanitizeHexColor(raw: unknown, fallback = '#FFFFFF'): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim().toUpperCase();
+  if (/^#[0-9A-F]{6}$/.test(trimmed)) return trimmed;
+  if (/^#[0-9A-F]{3}$/.test(trimmed)) {
+    return `#${trimmed[1]}${trimmed[1]}${trimmed[2]}${trimmed[2]}${trimmed[3]}${trimmed[3]}`;
+  }
+  return fallback;
+}
+
+function clampFinite(raw: unknown, min: number, max: number, fallback: number): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, num));
+}
+
+function normalizeTextAlign(raw: unknown): TextAlign {
+  if (raw === 'left' || raw === 'right' || raw === 'center') return raw;
+  return 'center';
+}
+
+export function createDefaultTextLayer(overrides: Partial<TextLayer> = {}): TextLayer {
+  const fontDef = getTextFontDef(overrides.fontId || 'inter');
+  return {
+    id: typeof overrides.id === 'string' && overrides.id.trim() ? overrides.id : generateId('txt'),
+    text: typeof overrides.text === 'string' ? overrides.text : 'Tap to edit',
+    visible: overrides.visible !== undefined ? Boolean(overrides.visible) : true,
+    x: clampFinite(overrides.x, -0.5, 1.5, 0.5),
+    y: clampFinite(overrides.y, -0.5, 1.5, 0.5),
+    fontSize: clampFinite(
+      overrides.fontSize,
+      TEXT_LIMITS.minFontSize,
+      TEXT_LIMITS.maxFontSize,
+      TEXT_LIMITS.defaultFontSize
+    ),
+    rotation: Number.isFinite(Number(overrides.rotation)) ? Number(overrides.rotation) : 0,
+    fontId: fontDef.id,
+    color: sanitizeHexColor(overrides.color, '#FFFFFF'),
+    opacity: clampFinite(overrides.opacity, TEXT_LIMITS.minOpacity, TEXT_LIMITS.maxOpacity, 100),
+    bold: Boolean(overrides.bold),
+    italic: Boolean(overrides.italic),
+    underline: Boolean(overrides.underline),
+    align: normalizeTextAlign(overrides.align),
+    letterSpacing: clampFinite(
+      overrides.letterSpacing,
+      TEXT_LIMITS.minLetterSpacing,
+      TEXT_LIMITS.maxLetterSpacing,
+      0
+    ),
+    lineHeight: clampFinite(
+      overrides.lineHeight,
+      TEXT_LIMITS.minLineHeight,
+      TEXT_LIMITS.maxLineHeight,
+      1.25
+    ),
+    shadowEnabled: overrides.shadowEnabled !== undefined ? Boolean(overrides.shadowEnabled) : true,
+    shadowColor: sanitizeHexColor(overrides.shadowColor, '#000000'),
+    shadowBlur: clampFinite(
+      overrides.shadowBlur,
+      TEXT_LIMITS.minShadowBlur,
+      TEXT_LIMITS.maxShadowBlur,
+      18
+    ),
+    shadowOffsetX: clampFinite(
+      overrides.shadowOffsetX,
+      TEXT_LIMITS.minShadowOffset,
+      TEXT_LIMITS.maxShadowOffset,
+      0
+    ),
+    shadowOffsetY: clampFinite(
+      overrides.shadowOffsetY,
+      TEXT_LIMITS.minShadowOffset,
+      TEXT_LIMITS.maxShadowOffset,
+      6
+    ),
+    outlineEnabled: Boolean(overrides.outlineEnabled),
+    outlineColor: sanitizeHexColor(overrides.outlineColor, '#000000'),
+    outlineWidth: clampFinite(
+      overrides.outlineWidth,
+      TEXT_LIMITS.minOutlineWidth,
+      TEXT_LIMITS.maxOutlineWidth,
+      8
+    ),
+    boxEnabled: Boolean(overrides.boxEnabled),
+    boxColor: sanitizeHexColor(overrides.boxColor, '#0F172A'),
+    boxOpacity: clampFinite(overrides.boxOpacity, 0, 100, 75),
+    boxRadius: clampFinite(
+      overrides.boxRadius,
+      TEXT_LIMITS.minBoxRadius,
+      TEXT_LIMITS.maxBoxRadius,
+      24
+    ),
+    boxPadding: clampFinite(
+      overrides.boxPadding,
+      TEXT_LIMITS.minBoxPadding,
+      TEXT_LIMITS.maxBoxPadding,
+      36
+    ),
+  };
+}
+
+export function cloneTextLayer(layer: TextLayer): TextLayer {
+  return createDefaultTextLayer(layer);
+}
+
+export function cloneTextLayers(layers?: TextLayer[] | null): TextLayer[] {
+  if (!Array.isArray(layers)) return [];
+  return layers
+    .filter((item): item is TextLayer => Boolean(item && typeof item === 'object'))
+    .slice(0, MAX_TEXT_LAYERS)
+    .map((item) => createDefaultTextLayer(item));
+}
+
 export function createDefaultEditState(): EditState {
   return {
     exposure: 0,
@@ -423,6 +564,7 @@ export function createDefaultEditState(): EditState {
     crop: createDefaultCrop(),
     rotation: 0,
     straighten: 0,
+    textLayers: [],
   };
 }
 
@@ -447,6 +589,7 @@ export function cloneEditState(state?: Partial<EditState> | null): EditState {
     masks: maskUtils.cloneMasks(safe.masks),
     spots: spotUtils.cloneSpots(safe.spots),
     crop: sanitizeCrop(safe.crop),
+    textLayers: cloneTextLayers(safe.textLayers),
   };
 }
 
@@ -491,6 +634,7 @@ export function mergeWithDefaultEditState(saved?: Partial<EditState> | null): Ed
     base.straighten = Math.max(-45, Math.min(45, saved.straighten));
   }
   base.crop = sanitizeCrop(saved.crop);
+  base.textLayers = cloneTextLayers(saved.textLayers);
   return base;
 }
 
@@ -574,6 +718,7 @@ export function doesEditStateHaveEdits(state?: Partial<EditState> | null): boole
   const anyCurveChanged = curveUtils.hasAnyCurveEdits(target.curve);
   const anyMasksChanged = Array.isArray(target.masks) && target.masks.length > 0;
   const anySpotsChanged = Array.isArray(target.spots) && target.spots.length > 0;
+  const anyTextChanged = Array.isArray(target.textLayers) && target.textLayers.length > 0;
   const crop = target.crop || defaults.crop;
   const cropChanged =
     crop.aspect !== 'free' ||
@@ -591,6 +736,7 @@ export function doesEditStateHaveEdits(state?: Partial<EditState> | null): boole
     anyCurveChanged ||
     anyMasksChanged ||
     anySpotsChanged ||
+    anyTextChanged ||
     (target.rotation || 0) !== 0 ||
     Math.abs(target.straighten || 0) > 0.001 ||
     cropChanged
@@ -602,6 +748,44 @@ export function areCurvesEqual(
   b?: Partial<EditState['curve']> | null
 ): boolean {
   return JSON.stringify(curveUtils.cloneCurves(a)) === JSON.stringify(curveUtils.cloneCurves(b));
+}
+
+export const PENDING_TOOL_KEYS = new Set<PendingToolKey>([
+  'crop',
+  'geometry',
+  'masks',
+  'spot',
+  'text',
+]);
+
+export function isPendingToolKey(tab: string | null | undefined): tab is PendingToolKey {
+  return typeof tab === 'string' && PENDING_TOOL_KEYS.has(tab as PendingToolKey);
+}
+
+export function cloneMasksList(masks?: MaskItem[] | null): MaskItem[] {
+  return maskUtils.cloneMasks(masks);
+}
+
+export function cloneSpotsList(spots?: SpotItem[] | null): SpotItem[] {
+  return spotUtils.cloneSpots(spots);
+}
+
+export function areCropsEqual(a?: CropState | null, b?: CropState | null): boolean {
+  const ca = a || createDefaultCrop();
+  const cb = b || createDefaultCrop();
+  if (ca.aspect !== cb.aspect) return false;
+  if (
+    Math.abs((ca.x || 0) - (cb.x || 0)) > 1e-4 ||
+    Math.abs((ca.y || 0) - (cb.y || 0)) > 1e-4 ||
+    Math.abs((ca.width || 1) - (cb.width || 1)) > 1e-4 ||
+    Math.abs((ca.height || 1) - (cb.height || 1)) > 1e-4
+  ) {
+    return false;
+  }
+  if (ca.aspect === 'custom' && (ca.customW !== cb.customW || ca.customH !== cb.customH)) {
+    return false;
+  }
+  return true;
 }
 
 export function areMasksEqual(a?: MaskItem[] | null, b?: MaskItem[] | null): boolean {
@@ -739,7 +923,53 @@ export function areEditStatesEqual(
   }
   if (!areCurvesEqual(a.curve, b.curve)) return false;
   if (!areMasksEqual(a.masks, b.masks)) return false;
-  return areSpotsEqual(a.spots, b.spots);
+  if (!areSpotsEqual(a.spots, b.spots)) return false;
+  return areTextLayersEqual(a.textLayers, b.textLayers);
+}
+
+export function areTextLayersEqual(a?: TextLayer[] | null, b?: TextLayer[] | null): boolean {
+  const ta = Array.isArray(a) ? a : [];
+  const tb = Array.isArray(b) ? b : [];
+  if (ta.length !== tb.length) return false;
+  for (let i = 0; i < ta.length; i += 1) {
+    const x = ta[i];
+    const y = tb[i];
+    if (!x || !y) return false;
+    if (
+      x.id !== y.id ||
+      x.text !== y.text ||
+      Boolean(x.visible) !== Boolean(y.visible) ||
+      Math.abs((x.x || 0) - (y.x || 0)) > 1e-4 ||
+      Math.abs((x.y || 0) - (y.y || 0)) > 1e-4 ||
+      Math.abs((x.fontSize || 0) - (y.fontSize || 0)) > 1e-4 ||
+      Math.abs((x.rotation || 0) - (y.rotation || 0)) > 1e-2 ||
+      x.fontId !== y.fontId ||
+      x.color !== y.color ||
+      Math.abs((x.opacity ?? 100) - (y.opacity ?? 100)) > 0.1 ||
+      Boolean(x.bold) !== Boolean(y.bold) ||
+      Boolean(x.italic) !== Boolean(y.italic) ||
+      Boolean(x.underline) !== Boolean(y.underline) ||
+      x.align !== y.align ||
+      Math.abs((x.letterSpacing || 0) - (y.letterSpacing || 0)) > 1e-3 ||
+      Math.abs((x.lineHeight || 1.25) - (y.lineHeight || 1.25)) > 1e-3 ||
+      Boolean(x.shadowEnabled) !== Boolean(y.shadowEnabled) ||
+      x.shadowColor !== y.shadowColor ||
+      Math.abs((x.shadowBlur || 0) - (y.shadowBlur || 0)) > 0.1 ||
+      Math.abs((x.shadowOffsetX || 0) - (y.shadowOffsetX || 0)) > 0.1 ||
+      Math.abs((x.shadowOffsetY || 0) - (y.shadowOffsetY || 0)) > 0.1 ||
+      Boolean(x.outlineEnabled) !== Boolean(y.outlineEnabled) ||
+      x.outlineColor !== y.outlineColor ||
+      Math.abs((x.outlineWidth || 0) - (y.outlineWidth || 0)) > 0.1 ||
+      Boolean(x.boxEnabled) !== Boolean(y.boxEnabled) ||
+      x.boxColor !== y.boxColor ||
+      Math.abs((x.boxOpacity ?? 75) - (y.boxOpacity ?? 75)) > 0.1 ||
+      Math.abs((x.boxRadius || 0) - (y.boxRadius || 0)) > 0.1 ||
+      Math.abs((x.boxPadding || 0) - (y.boxPadding || 0)) > 0.1
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function formatSliderReadout(key: string, val: number): string {
@@ -828,6 +1058,7 @@ export function deriveHistoryStepLabel(prev: EditState | null, next: EditState):
     areCurvesEqual(prev.curve, next.curve) &&
     areMasksEqual(prev.masks, next.masks) &&
     areSpotsEqual(prev.spots, next.spots) &&
+    areTextLayersEqual(prev.textLayers, next.textLayers) &&
     prev.rotation === next.rotation &&
     Math.abs((prev.straighten || 0) - (next.straighten || 0)) <= 1e-4
   ) {
@@ -907,6 +1138,14 @@ export function deriveHistoryStepLabel(prev: EditState | null, next: EditState):
     }
     if (sb.length < sa.length) return 'Spot deleted';
     return 'Spot edited';
+  }
+
+  if (!areTextLayersEqual(prev.textLayers, next.textLayers)) {
+    const ta = Array.isArray(prev.textLayers) ? prev.textLayers : [];
+    const tb = Array.isArray(next.textLayers) ? next.textLayers : [];
+    if (tb.length > ta.length) return 'Text added';
+    if (tb.length < ta.length) return 'Text deleted';
+    return 'Text edited';
   }
 
   const rotChanged = prev.rotation !== next.rotation;

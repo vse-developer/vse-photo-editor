@@ -1,5 +1,13 @@
-import React, { useState } from 'react';
-import { ZOOM_INPUT_MAX_PCT, ZOOM_INPUT_MIN_PCT, ZOOM_SLIDER_MAX_PCT, ZOOM_SLIDER_MIN_PCT } from '../../engine/editState';
+import React from 'react';
+import type { PendingToolKey } from '../../types/editor';
+
+const FLOATING_TOOL_NAMES: Record<PendingToolKey, string> = {
+  crop: 'Crop',
+  geometry: 'Geometry',
+  masks: 'Masks',
+  spot: 'Spots',
+  text: 'Text',
+};
 
 interface EditorStageProps {
   stageRef: React.RefObject<HTMLElement | null>;
@@ -10,14 +18,19 @@ interface EditorStageProps {
   cropOverlayRef: React.RefObject<HTMLDivElement | null>;
   cropShadeBoxRef: React.RefObject<HTMLDivElement | null>;
   cropBoxRef: React.RefObject<HTMLDivElement | null>;
+  geometryOverlayRef: React.RefObject<HTMLDivElement | null>;
   clippingOverlayRef: React.RefObject<HTMLCanvasElement | null>;
   maskOverlayRef: React.RefObject<HTMLCanvasElement | null>;
   spotOverlayRef: React.RefObject<HTMLCanvasElement | null>;
+  textOverlayRef: React.RefObject<HTMLCanvasElement | null>;
   wbPickerOverlayRef: React.RefObject<HTMLDivElement | null>;
   wbLoupeRef: React.RefObject<HTMLCanvasElement | null>;
   hasPhoto: boolean;
   isComparingOriginal: boolean;
   isShowingOriginalImg: boolean;
+  isMaximized: boolean;
+  geometryAngleDeg: number;
+  floatingPendingTool: PendingToolKey | null;
   originalFileUrl: string | null;
   rawPreviewOnly: boolean;
   rawProgressVisible: boolean;
@@ -25,15 +38,9 @@ interface EditorStageProps {
   rawProgressPct: number;
   isWbEyedropperActive: boolean;
   onCancelWbEyedropper: () => void;
-  zoomControlVisible: boolean;
-  zoomMode: 'fit' | 'fill' | 'custom';
-  zoomPct: number;
-  zoomIndicatorLabel: string;
-  zoomPopoverOpen: boolean;
-  onToggleZoomPopover: () => void;
-  onZoomSliderChange: (pct: number) => void;
-  onApplyCustomZoomPct: (pct: number) => void;
-  onSelectZoomPreset: (preset: 'fit' | 'fill' | '100' | '200') => void;
+  onToggleMaximize: () => void;
+  onApplyFloatingPendingTool: (tool: PendingToolKey) => void;
+  onCancelFloatingPendingTool: (tool: PendingToolKey) => void;
   onStagePointerDown: (e: React.PointerEvent<HTMLElement>) => void;
   onStagePointerMove: (e: React.PointerEvent<HTMLElement>) => void;
   onStagePointerUp: (e: React.PointerEvent<HTMLElement>) => void;
@@ -46,6 +53,9 @@ interface EditorStageProps {
   onSpotPointerDown: (e: React.PointerEvent<HTMLCanvasElement>) => void;
   onSpotPointerMove: (e: React.PointerEvent<HTMLCanvasElement>) => void;
   onSpotPointerUp: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onTextPointerDown: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onTextPointerMove: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onTextPointerUp: (e: React.PointerEvent<HTMLCanvasElement>) => void;
   onWbPointerDown: (e: React.PointerEvent<HTMLDivElement>) => void;
   onWbPointerMove: (e: React.PointerEvent<HTMLDivElement>) => void;
   onWbPointerUp: (e: React.PointerEvent<HTMLDivElement>) => void;
@@ -61,14 +71,19 @@ export const EditorStage: React.FC<EditorStageProps> = ({
   cropOverlayRef,
   cropShadeBoxRef,
   cropBoxRef,
+  geometryOverlayRef,
   clippingOverlayRef,
   maskOverlayRef,
   spotOverlayRef,
+  textOverlayRef,
   wbPickerOverlayRef,
   wbLoupeRef,
   hasPhoto,
   isComparingOriginal,
   isShowingOriginalImg,
+  isMaximized,
+  geometryAngleDeg,
+  floatingPendingTool,
   originalFileUrl,
   rawPreviewOnly,
   rawProgressVisible,
@@ -76,15 +91,9 @@ export const EditorStage: React.FC<EditorStageProps> = ({
   rawProgressPct,
   isWbEyedropperActive,
   onCancelWbEyedropper,
-  zoomControlVisible,
-  zoomMode,
-  zoomPct,
-  zoomIndicatorLabel,
-  zoomPopoverOpen,
-  onToggleZoomPopover,
-  onZoomSliderChange,
-  onApplyCustomZoomPct,
-  onSelectZoomPreset,
+  onToggleMaximize,
+  onApplyFloatingPendingTool,
+  onCancelFloatingPendingTool,
   onStagePointerDown,
   onStagePointerMove,
   onStagePointerUp,
@@ -97,13 +106,14 @@ export const EditorStage: React.FC<EditorStageProps> = ({
   onSpotPointerDown,
   onSpotPointerMove,
   onSpotPointerUp,
+  onTextPointerDown,
+  onTextPointerMove,
+  onTextPointerUp,
   onWbPointerDown,
   onWbPointerMove,
   onWbPointerUp,
   onWbPointerCancel,
 }) => {
-  const [customZoomInput, setCustomZoomInput] = useState('100');
-
   return (
     <main
       ref={stageRef as React.RefObject<HTMLElement>}
@@ -115,11 +125,7 @@ export const EditorStage: React.FC<EditorStageProps> = ({
       onPointerCancel={onStagePointerUp}
       onWheel={onStageWheel}
     >
-      <div
-        ref={canvasWrapperRef}
-        className="canvas-wrapper"
-        id="canvas-wrapper"
-      >
+      <div ref={canvasWrapperRef} className="canvas-wrapper" id="canvas-wrapper">
         <canvas
           ref={editorCanvasRef}
           id="editor-canvas"
@@ -170,6 +176,25 @@ export const EditorStage: React.FC<EditorStageProps> = ({
           </div>
         </div>
 
+        {/* Geometry alignment guide lines shown while Geometry mode is active */}
+        <div
+          ref={geometryOverlayRef}
+          className="geometry-overlay is-hidden"
+          id="geometry-overlay"
+          aria-hidden="true"
+        >
+          <span className="geometry-line geometry-line-v1" />
+          <span className="geometry-line geometry-line-v2" />
+          <span className="geometry-line geometry-line-v3" />
+          <span className="geometry-line geometry-line-h1" />
+          <span className="geometry-line geometry-line-h2" />
+          <span className="geometry-line geometry-line-h3" />
+          <span className="geometry-horizon-bar" />
+          <span className="geometry-angle-readout">
+            {geometryAngleDeg > 0 ? `+${geometryAngleDeg.toFixed(1)}°` : `${geometryAngleDeg.toFixed(1)}°`}
+          </span>
+        </div>
+
         <canvas
           ref={clippingOverlayRef}
           className="clipping-overlay is-hidden"
@@ -198,6 +223,17 @@ export const EditorStage: React.FC<EditorStageProps> = ({
           onPointerMove={onSpotPointerMove}
           onPointerUp={onSpotPointerUp}
           onPointerCancel={onSpotPointerUp}
+        />
+
+        <canvas
+          ref={textOverlayRef}
+          className="text-overlay is-hidden"
+          id="text-overlay-canvas"
+          aria-label="Interactive text layers overlay"
+          onPointerDown={onTextPointerDown}
+          onPointerMove={onTextPointerMove}
+          onPointerUp={onTextPointerUp}
+          onPointerCancel={onTextPointerUp}
         />
 
         <div
@@ -238,6 +274,57 @@ export const EditorStage: React.FC<EditorStageProps> = ({
         </div>
       </div>
 
+      {/* Floating Cancel & Apply buttons when bottom sheet is minimized with a pending interactive tool active */}
+      {floatingPendingTool && !isMaximized && !isWbEyedropperActive && (
+        <div
+          className="stage-floating-tool-bar"
+          role="toolbar"
+          aria-label={`${FLOATING_TOOL_NAMES[floatingPendingTool]} actions`}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="stage-floating-cancel-btn"
+            aria-label={`Cancel ${FLOATING_TOOL_NAMES[floatingPendingTool]} changes`}
+            onClick={() => onCancelFloatingPendingTool(floatingPendingTool)}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
+            </svg>
+            <span>Cancel</span>
+          </button>
+          <button
+            type="button"
+            className="stage-floating-apply-btn"
+            aria-label={`Apply ${FLOATING_TOOL_NAMES[floatingPendingTool]} changes`}
+            onClick={() => onApplyFloatingPendingTool(floatingPendingTool)}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+            </svg>
+            <span>Apply {FLOATING_TOOL_NAMES[floatingPendingTool]}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Restore panels floating button when Maximize Preview is active */}
+      {isMaximized && (
+        <button
+          type="button"
+          id="restore-maximize-btn"
+          className="stage-restore-maximize-btn"
+          aria-label="Exit maximized preview"
+          title="Restore panels (Tab or Esc)"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={onToggleMaximize}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z" />
+          </svg>
+          <span>Exit full preview</span>
+        </button>
+      )}
+
       <div
         className={isWbEyedropperActive ? 'wb-picker-banner' : 'wb-picker-banner is-hidden'}
         id="wb-picker-banner"
@@ -253,155 +340,6 @@ export const EditorStage: React.FC<EditorStageProps> = ({
         >
           Cancel
         </button>
-      </div>
-
-      <div
-        className={zoomControlVisible ? 'stage-zoom-control' : 'stage-zoom-control is-hidden'}
-        id="zoom-control-container"
-        onPointerDown={(e) => e.stopPropagation()}
-      >
-        <button
-          type="button"
-          id="zoom-indicator-btn"
-          className="stage-zoom-btn"
-          aria-expanded={zoomPopoverOpen}
-          aria-controls="zoom-popover-panel"
-          aria-label="Zoom controls"
-          onClick={() => {
-            setCustomZoomInput(String(Math.round(zoomPct)));
-            onToggleZoomPopover();
-          }}
-        >
-          <svg className="stage-zoom-icon" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z" />
-            <path d="M12 10h-2v2H9v-2H7V9h2V7h1v2h2v1z" />
-          </svg>
-          <span id="zoom-indicator-label">{zoomIndicatorLabel}</span>
-        </button>
-
-        <div
-          className={zoomPopoverOpen ? 'zoom-popover-panel' : 'zoom-popover-panel is-hidden'}
-          id="zoom-popover-panel"
-          role="dialog"
-          aria-label="Zoom level controls"
-        >
-          <div className="zoom-popover-header">
-            <span className="zoom-popover-title">Zoom</span>
-            <span className="zoom-popover-readout" id="zoom-popover-readout">
-              {zoomIndicatorLabel}
-            </span>
-          </div>
-
-          <div className="zoom-slider-wrap">
-            <input
-              type="range"
-              id="zoom-slider-input"
-              className="zoom-slider-input"
-              min={ZOOM_SLIDER_MIN_PCT}
-              max={ZOOM_SLIDER_MAX_PCT}
-              step={1}
-              value={Math.max(ZOOM_SLIDER_MIN_PCT, Math.min(ZOOM_SLIDER_MAX_PCT, Math.round(zoomPct)))}
-              aria-label="Zoom percentage slider from 10% to 800%"
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                setCustomZoomInput(String(v));
-                onZoomSliderChange(v);
-              }}
-            />
-            <div className="zoom-range-labels" aria-hidden="true">
-              <span>10%</span>
-              <span>100%</span>
-              <span>800%</span>
-            </div>
-          </div>
-
-          <form
-            className="zoom-custom-form"
-            id="zoom-custom-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const parsed = Number(customZoomInput);
-              if (Number.isFinite(parsed)) {
-                onApplyCustomZoomPct(
-                  Math.max(ZOOM_INPUT_MIN_PCT, Math.min(ZOOM_INPUT_MAX_PCT, Math.round(parsed)))
-                );
-              }
-            }}
-          >
-            <label className="zoom-custom-label" htmlFor="zoom-percent-input">
-              Custom %
-            </label>
-            <div className="zoom-custom-input-row">
-              <input
-                type="number"
-                id="zoom-percent-input"
-                className="zoom-percent-input"
-                min={ZOOM_INPUT_MIN_PCT}
-                max={ZOOM_INPUT_MAX_PCT}
-                step={1}
-                inputMode="numeric"
-                placeholder="135"
-                aria-label="Enter custom zoom percentage"
-                value={customZoomInput}
-                onChange={(e) => setCustomZoomInput(e.target.value)}
-              />
-              <button
-                type="submit"
-                id="zoom-percent-apply-btn"
-                className="btn btn-primary zoom-apply-btn"
-              >
-                Set
-              </button>
-            </div>
-          </form>
-
-          <div className="zoom-quick-grid" role="group" aria-label="Quick zoom options">
-            <button
-              type="button"
-              className={zoomMode === 'fit' ? 'zoom-quick-btn is-active' : 'zoom-quick-btn'}
-              id="zoom-quick-fit"
-              data-zoom-preset="fit"
-              onClick={() => onSelectZoomPreset('fit')}
-            >
-              Fit
-            </button>
-            <button
-              type="button"
-              className={zoomMode === 'fill' ? 'zoom-quick-btn is-active' : 'zoom-quick-btn'}
-              id="zoom-quick-fill"
-              data-zoom-preset="fill"
-              onClick={() => onSelectZoomPreset('fill')}
-            >
-              Fill
-            </button>
-            <button
-              type="button"
-              className={
-                zoomMode === 'custom' && Math.round(zoomPct) === 100
-                  ? 'zoom-quick-btn is-active'
-                  : 'zoom-quick-btn'
-              }
-              id="zoom-quick-100"
-              data-zoom-preset="100"
-              onClick={() => onSelectZoomPreset('100')}
-            >
-              100%
-            </button>
-            <button
-              type="button"
-              className={
-                zoomMode === 'custom' && Math.round(zoomPct) === 200
-                  ? 'zoom-quick-btn is-active'
-                  : 'zoom-quick-btn'
-              }
-              id="zoom-quick-200"
-              data-zoom-preset="200"
-              onClick={() => onSelectZoomPreset('200')}
-            >
-              200%
-            </button>
-          </div>
-        </div>
       </div>
 
       <div

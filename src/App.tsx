@@ -30,26 +30,37 @@ import {
   MIN_CROP_SIZE,
   PRESET_THUMB_SIZE,
   PSD_SAFE_MAX_EDGE,
+  TEXT_LIMITS,
   WB_LIGHTING_OFFSETS,
   ZOOM_DETAIL_MAX_DIM,
   ZOOM_INPUT_MAX_PCT,
   ZOOM_INPUT_MIN_PCT,
   applyCopiedEditsToState,
+  areCropsEqual,
   areEditStatesEqual,
+  areMasksEqual,
+  areSpotsEqual,
+  areTextLayersEqual,
   buildCopyEditsPayload,
   clampDetailValue,
   clampEffectsValue,
   cloneEditState,
   cloneGradingState,
   cloneHslState,
+  cloneMasksList,
+  cloneSpotsList,
+  cloneTextLayer,
+  cloneTextLayers,
   createDefaultCrop,
   createDefaultEditState,
+  createDefaultTextLayer,
   deriveHistoryStepLabel,
   doesEditStateHaveEdits,
   extractAdjustmentValues,
   generateId,
   generatePhotoGrainSeed,
   getAdjustmentDefaultValue,
+  isPendingToolKey,
   mergeWithDefaultEditState,
   sanitizeCrop,
 } from './engine/editState';
@@ -123,6 +134,7 @@ import {
 import {
   type BrushStrokeState,
   type DisplayedCanvasRect,
+  type MaskTransformContext,
   MASK_HANDLE_HIT_RADIUS,
   SPOT_TOUCH_HIT_RADIUS,
   buildMaskTransformContext,
@@ -138,6 +150,14 @@ import {
   sourceUvToOverlayPx,
   stampBrushSegment,
 } from './engine/overlays';
+import { MAX_TEXT_LAYERS, ensureBundledFontsLoaded } from './engine/textFonts';
+import {
+  drawTextLayersOnFramedCanvas,
+  drawTextOverlayCanvas,
+  getTextCornerHandlePosition,
+  hitTestTextCornerHandle,
+  hitTestTextLayerBody,
+} from './engine/textRenderer';
 import type {
   AlbumRecord,
   AppSettings,
@@ -164,18 +184,24 @@ import type {
   LinearMask,
   MaskItem,
   MaskType,
+  PendingToolKey,
   PhotoFlag,
   PhotoRecord,
+  PhoneSheetState,
   PresetRecord,
   RadialMask,
   SnapshotRecord,
+  SpotItem,
   SpotMode,
+  TextLayer,
+  ViewportTier,
 } from './types/editor';
 
 import { SplashScreen } from './components/SplashScreen';
 import { Toast } from './components/Toast';
 import { LibraryView } from './components/library/LibraryView';
 import { EditorView } from './components/editor/EditorView';
+import { type RightToolSectionKey } from './components/editor/DesktopRightPanel';
 import { LightPanel } from './components/panels/LightPanel';
 import { ColorPanel } from './components/panels/ColorPanel';
 import { DetailPanel } from './components/panels/DetailPanel';
@@ -186,6 +212,8 @@ import { CurvePanel } from './components/panels/CurvePanel';
 import { MasksPanel } from './components/panels/MasksPanel';
 import { SpotPanel } from './components/panels/SpotPanel';
 import { CropPanel } from './components/panels/CropPanel';
+import { GeometryPanel } from './components/panels/GeometryPanel';
+import { TextPanel } from './components/panels/TextPanel';
 import { PresetsPanel } from './components/panels/PresetsPanel';
 import { SnapshotsPanel } from './components/panels/SnapshotsPanel';
 import { HistoryPanel } from './components/panels/HistoryPanel';
@@ -203,6 +231,150 @@ import { SnapshotNameModal } from './components/modals/SnapshotNameModal';
 import { BatchEditsModal } from './components/modals/BatchEditsModal';
 import { BackupProgressModal } from './components/modals/BackupProgressModal';
 import { BackupSavePromptModal } from './components/modals/BackupSavePromptModal';
+import { TextEditModal } from './components/modals/TextEditModal';
+import {
+  clearMemoryAccessToken,
+  getMemoryTokenExpiresAt,
+  getValidMemoryAccessToken,
+  loadPersistedAccountState,
+  requestGoogleAccessToken,
+  signOutAndRevokeGoogleToken,
+} from './engine/googleAuth';
+import {
+  type CloudDeletedPhotoEntry,
+  DriveApiError,
+  type DriveFileMeta,
+  deleteAllAppDataFiles,
+  downloadCloudOriginalToLocal,
+  fetchCloudStorageUsage,
+  isWifiReadyForUpload,
+  listAppDataFiles,
+  syncLibraryMetadataWithDrive,
+  uploadOriginalPhotoResumable,
+} from './engine/driveSync';
+import type {
+  CloudAuthStatus,
+  CloudStorageUsage,
+  CloudSyncPhase,
+  CloudTransferProgress,
+  GoogleUserProfile,
+} from './types/editor';
+
+const CLOUD_LAST_SYNCED_KEY = 'vse_cloud_last_synced_v1';
+const CLOUD_DELETED_LOG_KEY = 'vse_cloud_deleted_v1';
+const HISTOGRAM_COLLAPSED_STORAGE_KEY = 'vse_histogram_collapsed_v1';
+const LEFT_PANEL_OPEN_STORAGE_KEY = 'vse_left_panel_open_v1';
+const RIGHT_PANEL_OPEN_STORAGE_KEY = 'vse_right_panel_open_v1';
+const LAST_USED_TOOL_STORAGE_KEY = 'vse_last_used_tool_v1';
+
+const VALID_TAB_KEYS = new Set<EditorTabKey>([
+  'light',
+  'color',
+  'hsl',
+  'curve',
+  'detail',
+  'effects',
+  'grading',
+  'geometry',
+  'crop',
+  'masks',
+  'spot',
+  'text',
+  'presets',
+  'snapshots',
+  'history',
+]);
+
+function readStoredLastUsedTool(): EditorTabKey {
+  try {
+    const raw = localStorage.getItem(LAST_USED_TOOL_STORAGE_KEY);
+    if (raw && VALID_TAB_KEYS.has(raw as EditorTabKey)) {
+      return raw as EditorTabKey;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'light';
+}
+
+function writeStoredLastUsedTool(tab: EditorTabKey): void {
+  try {
+    localStorage.setItem(LAST_USED_TOOL_STORAGE_KEY, tab);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readStoredBoolean(key: string, fallback: boolean): boolean {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+  } catch {
+    // ignore storage errors
+  }
+  return fallback;
+}
+
+function writeStoredBoolean(key: string, value: boolean): void {
+  try {
+    localStorage.setItem(key, value ? 'true' : 'false');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function getViewportTier(width: number): ViewportTier {
+  if (width >= 1024) return 'desktop';
+  if (width >= 768) return 'tablet';
+  return 'phone';
+}
+
+function loadCloudLastSyncedAt(): number | null {
+  try {
+    const raw = localStorage.getItem(CLOUD_LAST_SYNCED_KEY);
+    if (!raw) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveCloudLastSyncedAt(ts: number | null): void {
+  try {
+    if (!ts) {
+      localStorage.removeItem(CLOUD_LAST_SYNCED_KEY);
+    } else {
+      localStorage.setItem(CLOUD_LAST_SYNCED_KEY, String(ts));
+    }
+  } catch {
+    // ignore storage failures
+  }
+}
+
+function loadCloudDeletedLog(): CloudDeletedPhotoEntry[] {
+  try {
+    const raw = localStorage.getItem(CLOUD_DELETED_LOG_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as CloudDeletedPhotoEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function appendCloudDeletedEntry(photoId: string): void {
+  if (!photoId) return;
+  try {
+    const list = loadCloudDeletedLog().filter((e) => e.photo_id !== photoId);
+    list.push({ photo_id: photoId, deleted_at: Date.now() });
+    // Keep tombstone history bounded cleanly
+    localStorage.setItem(CLOUD_DELETED_LOG_KEY, JSON.stringify(list.slice(-500)));
+  } catch {
+    // ignore
+  }
+}
 
 const DEFAULT_FILTERS: LibraryFilters = {
   minRating: 0,
@@ -214,10 +386,28 @@ const DEFAULT_FILTERS: LibraryFilters = {
 const FILE_IMPORT_ACCEPT =
   'image/*,.dng,.cr2,.cr3,.nef,.arw,.raf,.orf,.rw2,.pef,.srw,.raw,.psd,.tif,.tiff,.heic,.heif,.webp,.avif';
 
-type CropBaseline = {
+type PendingToolBaselines = {
   crop: CropState;
-  rotation: number;
-  straighten: number;
+  geometry: { rotation: number; straighten: number };
+  masks: MaskItem[];
+  spot: SpotItem[];
+  text: TextLayer[];
+};
+
+const PENDING_TOOL_APPLY_TOASTS: Record<PendingToolKey, string> = {
+  crop: 'Crop applied',
+  geometry: 'Geometry applied',
+  masks: 'Mask applied',
+  spot: 'Spots applied',
+  text: 'Text applied',
+};
+
+const PENDING_TOOL_STEP_LABELS: Record<PendingToolKey, string> = {
+  crop: 'Crop',
+  geometry: 'Geometry',
+  masks: 'Masks',
+  spot: 'Spot Removal',
+  text: 'Text',
 };
 
 type MaskDragState =
@@ -242,6 +432,41 @@ type CropDragState = {
   startCrop: CropState;
 };
 
+type TextGestureState =
+  | {
+      kind: 'move';
+      layerId: string;
+      wasAlreadySelected: boolean;
+      startPx: { x: number; y: number };
+      startUv: { u: number; v: number };
+      origX: number;
+      origY: number;
+      moved: boolean;
+    }
+  | {
+      kind: 'corner';
+      layerId: string;
+      centerPx: { x: number; y: number };
+      startDist: number;
+      startAngleRad: number;
+      origFontSize: number;
+      origRotation: number;
+      moved: boolean;
+    }
+  | {
+      kind: 'pinch';
+      layerId: string;
+      startDist: number;
+      startAngleRad: number;
+      startMidPx: { x: number; y: number };
+      origFontSize: number;
+      origRotation: number;
+      origX: number;
+      origY: number;
+      tx: MaskTransformContext;
+      moved: boolean;
+    };
+
 function createEmptyHistogramBins(): HistogramBinsData {
   return {
     rBins: new Uint32Array(256),
@@ -253,19 +478,39 @@ function createEmptyHistogramBins(): HistogramBinsData {
   };
 }
 
-function areCropBaselinesEqual(a: CropBaseline | null, state: EditState): boolean {
-  if (!a) return true;
-  const b = state.crop;
-  if (a.rotation !== state.rotation || Math.abs(a.straighten - state.straighten) > 0.05) {
-    return false;
+function capturePendingToolBaselines(state: EditState): PendingToolBaselines {
+  return {
+    crop: { ...state.crop },
+    geometry: { rotation: state.rotation, straighten: state.straighten },
+    masks: cloneMasksList(state.masks),
+    spot: cloneSpotsList(state.spots),
+    text: cloneTextLayers(state.textLayers),
+  };
+}
+
+function hasPendingChangesForTool(
+  tool: EditorTabKey | null | undefined,
+  baselines: PendingToolBaselines | null,
+  state: EditState
+): boolean {
+  if (!tool || !baselines || !isPendingToolKey(tool)) return false;
+  switch (tool) {
+    case 'crop':
+      return !areCropsEqual(baselines.crop, state.crop);
+    case 'geometry':
+      return (
+        baselines.geometry.rotation !== state.rotation ||
+        Math.abs(baselines.geometry.straighten - state.straighten) > 0.05
+      );
+    case 'masks':
+      return !areMasksEqual(baselines.masks, state.masks);
+    case 'spot':
+      return !areSpotsEqual(baselines.spot, state.spots);
+    case 'text':
+      return !areTextLayersEqual(baselines.text, state.textLayers);
+    default:
+      return false;
   }
-  return (
-    a.crop.aspect === b.aspect &&
-    Math.abs(a.crop.x - b.x) < 0.001 &&
-    Math.abs(a.crop.y - b.y) < 0.001 &&
-    Math.abs(a.crop.width - b.width) < 0.001 &&
-    Math.abs(a.crop.height - b.height) < 0.001
-  );
 }
 
 export const App: React.FC = () => {
@@ -305,6 +550,25 @@ export const App: React.FC = () => {
   );
   const [backupReminderDismissed, setBackupReminderDismissed] = useState(false);
 
+  // ---- Optional Google Drive Cloud Backup state (tokens stay strictly in memory) ----
+  const initialCloudAccount = useMemo(() => loadPersistedAccountState(), []);
+  const [cloudConnected, setCloudConnected] = useState<boolean>(initialCloudAccount.connected);
+  const [cloudAuthStatus, setCloudAuthStatus] = useState<CloudAuthStatus>(
+    initialCloudAccount.connected ? 'connected' : 'signed_out'
+  );
+  const [cloudProfile, setCloudProfile] = useState<GoogleUserProfile | null>(
+    initialCloudAccount.profile
+  );
+  const [cloudSyncPhase, setCloudSyncPhase] = useState<CloudSyncPhase>('idle');
+  const [cloudTransferProgress, setCloudTransferProgress] =
+    useState<CloudTransferProgress | null>(null);
+  const [cloudUsage, setCloudUsage] = useState<CloudStorageUsage | null>(null);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [cloudLastSyncedAt, setCloudLastSyncedAt] = useState<number | null>(() =>
+    loadCloudLastSyncedAt()
+  );
+  const [cloudRestoringAll, setCloudRestoringAll] = useState(false);
+
   // ---- Presets & Copied Edits ----
   const [userPresets, setUserPresets] = useState<PresetRecord[]>(() =>
     loadUserPresetsFromLocalStorage()
@@ -323,8 +587,14 @@ export const App: React.FC = () => {
   const [historyIndex, setHistoryIndex] = useState(-1);
   const historyIndexRef = useRef(-1);
 
-  const [activeTab, setActiveTab] = useState<EditorTabKey>('light');
-  const activeTabRef = useRef<EditorTabKey>('light');
+  const initialRememberedTool = useMemo(() => readStoredLastUsedTool(), []);
+  const [activeTab, setActiveTab] = useState<EditorTabKey>(initialRememberedTool);
+  const activeTabRef = useRef<EditorTabKey>(initialRememberedTool);
+  const [lastUsedTool, setLastUsedTool] = useState<EditorTabKey>(initialRememberedTool);
+  const lastUsedToolRef = useRef<EditorTabKey>(initialRememberedTool);
+  const [activeOverlayTool, setActiveOverlayTool] = useState<PendingToolKey | null>(null);
+  const activeOverlayToolRef = useRef<PendingToolKey | null>(null);
+
   const [selectedHslColor, setSelectedHslColor] = useState<HslColorKey>('red');
   const [activeCurveChannel, setActiveCurveChannel] = useState<CurveChannelKey>('rgb');
   const [selectedMaskId, setSelectedMaskId] = useState<string | null>(null);
@@ -342,8 +612,19 @@ export const App: React.FC = () => {
   const [showSpotsOverlay, setShowSpotsOverlay] = useState(false);
   const showSpotsOverlayRef = useRef(false);
 
-  const [cropSessionBaseline, setCropSessionBaseline] = useState<CropBaseline | null>(null);
-  const cropSessionBaselineRef = useRef<CropBaseline | null>(null);
+  const [selectedTextId, setSelectedTextId] = useState<string | null>(null);
+  const selectedTextIdRef = useRef<string | null>(null);
+  const [showText, setShowText] = useState(true);
+  const showTextRef = useRef(true);
+  const [textEditModal, setTextEditModal] = useState<{
+    open: boolean;
+    layerId: string | null;
+    initialText: string;
+    fontId: string;
+  }>({ open: false, layerId: null, initialText: '', fontId: 'inter' });
+
+  const [pendingBaselines, setPendingBaselines] = useState<PendingToolBaselines | null>(null);
+  const pendingBaselinesRef = useRef<PendingToolBaselines | null>(null);
 
   const [editorMenuOpen, setEditorMenuOpen] = useState(false);
   const [isComparingOriginal, setIsComparingOriginal] = useState(false);
@@ -360,8 +641,48 @@ export const App: React.FC = () => {
   const [autosaveVisible, setAutosaveVisible] = useState(false);
   const autosaveTimerRef = useRef<number | null>(null);
 
+  // ---- Responsive Layout, Panels & Histogram Collapse ----
+  const [viewportTier, setViewportTier] = useState<ViewportTier>(() =>
+    getViewportTier(typeof window !== 'undefined' ? window.innerWidth : 390)
+  );
+  const viewportTierRef = useRef<ViewportTier>(viewportTier);
+  const [isMaximized, setIsMaximized] = useState(false);
+  const isMaximizedRef = useRef(false);
+  const [leftPanelOpen, setLeftPanelOpen] = useState<boolean>(() =>
+    readStoredBoolean(LEFT_PANEL_OPEN_STORAGE_KEY, true)
+  );
+  const [rightPanelOpen, setRightPanelOpen] = useState<boolean>(() =>
+    readStoredBoolean(RIGHT_PANEL_OPEN_STORAGE_KEY, true)
+  );
+  // Desktop / Tablet collapsible right sections state & focused tool for Enter/rail sync
+  const [focusedDesktopTool, setFocusedDesktopTool] = useState<RightToolSectionKey>('light');
+  const focusedDesktopToolRef = useRef<RightToolSectionKey>('light');
+  const [desktopOpenSections, setDesktopOpenSections] = useState<Record<RightToolSectionKey, boolean>>({
+    light: true,
+    color: true,
+    hsl: false,
+    curve: false,
+    detail: false,
+    effects: false,
+    grading: false,
+    geometry: false,
+    crop: false,
+    masks: false,
+    spot: false,
+    text: false,
+  });
+  const desktopOpenSectionsRef = useRef(desktopOpenSections);
+  // Phones open at collapsed sheet height by default so the photo stays large
+  const [phoneSheetState, setPhoneSheetState] = useState<PhoneSheetState>('collapsed');
+  const phoneSheetStateRef = useRef<PhoneSheetState>('collapsed');
+  const [phonePanelHidden, setPhonePanelHidden] = useState(false);
+  const phonePanelHiddenRef = useRef(false);
+
   // ---- Histogram & Clipping ----
-  const [histogramCollapsed, setHistogramCollapsed] = useState(false);
+  // Remember user's last histogram state; default to collapsed unless Setting overrides
+  const [histogramCollapsed, setHistogramCollapsed] = useState<boolean>(() =>
+    readStoredBoolean(HISTOGRAM_COLLAPSED_STORAGE_KEY, !loadAppSettings().showHistogram)
+  );
   const [hasShadowClipping, setHasShadowClipping] = useState(false);
   const [hasHighlightClipping, setHasHighlightClipping] = useState(false);
   const [showShadowClipping, setShowShadowClipping] = useState(false);
@@ -512,9 +833,11 @@ export const App: React.FC = () => {
   const cropOverlayRef = useRef<HTMLDivElement | null>(null);
   const cropShadeBoxRef = useRef<HTMLDivElement | null>(null);
   const cropBoxRef = useRef<HTMLDivElement | null>(null);
+  const geometryOverlayRef = useRef<HTMLDivElement | null>(null);
   const clippingOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const maskOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const spotOverlayRef = useRef<HTMLCanvasElement | null>(null);
+  const textOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const wbPickerOverlayRef = useRef<HTMLDivElement | null>(null);
   const wbLoupeRef = useRef<HTMLCanvasElement | null>(null);
   const histogramCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -553,6 +876,12 @@ export const App: React.FC = () => {
   const brushCursorRef = useRef<{ x: number; y: number } | null>(null);
   const spotDragRef = useRef<SpotDragState | null>(null);
   const spotLongPressTimerRef = useRef<number | null>(null);
+  const textPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const textGestureRef = useRef<TextGestureState | null>(null);
+  const lastTextTapRef = useRef<{ time: number; layerId: string | null }>({
+    time: 0,
+    layerId: null,
+  });
   const wbPointerIdRef = useRef<number | null>(null);
 
   const stagePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -576,6 +905,16 @@ export const App: React.FC = () => {
     x: 0,
     y: 0,
   });
+  const stageTapTimerRef = useRef<number | null>(null);
+  const stageTapDownRef = useRef<{
+    pointerId: number;
+    x: number;
+    y: number;
+    time: number;
+    eligible: boolean;
+  } | null>(null);
+  const resizeRafRef = useRef<number | null>(null);
+  const resizeRenderTimerRef = useRef<number | null>(null);
 
   // Ensure offscreen utility canvases exist lazily
   const getOffscreenCanvases = useCallback(() => {
@@ -627,8 +966,11 @@ export const App: React.FC = () => {
     showSpotsOverlayRef.current = showSpotsOverlay;
   }, [showSpotsOverlay]);
   useEffect(() => {
-    cropSessionBaselineRef.current = cropSessionBaseline;
-  }, [cropSessionBaseline]);
+    selectedTextIdRef.current = selectedTextId;
+  }, [selectedTextId]);
+  useEffect(() => {
+    showTextRef.current = showText;
+  }, [showText]);
   useEffect(() => {
     isComparingOriginalRef.current = isComparingOriginal;
   }, [isComparingOriginal]);
@@ -647,6 +989,15 @@ export const App: React.FC = () => {
   useEffect(() => {
     activePhotoMetaRef.current = activePhotoMeta;
   }, [activePhotoMeta]);
+  useEffect(() => {
+    viewportTierRef.current = viewportTier;
+  }, [viewportTier]);
+  useEffect(() => {
+    isMaximizedRef.current = isMaximized;
+  }, [isMaximized]);
+  useEffect(() => {
+    phonePanelHiddenRef.current = phonePanelHidden;
+  }, [phonePanelHidden]);
 
   // ---- Toast helper ----
   const showToast = useCallback((message: string, duration = 2600, variant: 'default' | 'error' = 'default') => {
@@ -750,7 +1101,590 @@ export const App: React.FC = () => {
     setThumbUrls(nextMap);
   }, []);
 
-  // Initial mount: load library, dismiss splash, show onboarding if needed
+  // ---- Google Drive Cloud Sync Refs & Lifecycle ----
+  const cloudConnectedRef = useRef(cloudConnected);
+  const cloudProfileRef = useRef(cloudProfile);
+  const settingsRef = useRef(settings);
+  const userPresetsRef = useRef(userPresets);
+  const cloudSyncTimerRef = useRef<number | null>(null);
+  const cloudExpiryTimerRef = useRef<number | null>(null);
+  const cloudSyncInFlightRef = useRef(false);
+  const cloudSyncQueuedRef = useRef(false);
+  const cloudAbortControllerRef = useRef<AbortController | null>(null);
+  const cloudDriveFilesRef = useRef<DriveFileMeta[]>([]);
+
+  useEffect(() => {
+    cloudConnectedRef.current = cloudConnected;
+  }, [cloudConnected]);
+  useEffect(() => {
+    cloudProfileRef.current = cloudProfile;
+  }, [cloudProfile]);
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+  useEffect(() => {
+    userPresetsRef.current = userPresets;
+  }, [userPresets]);
+
+  const clearCloudTimers = useCallback(() => {
+    if (cloudSyncTimerRef.current !== null) {
+      window.clearTimeout(cloudSyncTimerRef.current);
+      cloudSyncTimerRef.current = null;
+    }
+    if (cloudExpiryTimerRef.current !== null) {
+      window.clearTimeout(cloudExpiryTimerRef.current);
+      cloudExpiryTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleTokenRefreshRef = useRef<() => void>(() => undefined);
+
+  /**
+   * Obtains a valid in-memory Google access token without opening pop-ups:
+   * 1. Returns cached in-memory token if unexpired.
+   * 2. Otherwise attempts quiet GIS refresh (`prompt: ''`).
+   * 3. If interaction is needed, marks `needs_reconnect` so the user's direct
+   *    click on Reconnect runs interactively without being blocked by browsers.
+   */
+  const ensureValidCloudToken = useCallback(async (): Promise<string | null> => {
+    if (!cloudConnectedRef.current) return null;
+
+    const existing = getValidMemoryAccessToken();
+    if (existing) {
+      return existing;
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setCloudSyncPhase('offline');
+      setCloudError(
+        'No network connection — your edits are saved locally and will sync when back online.'
+      );
+      return null;
+    }
+
+    const quietRes = await requestGoogleAccessToken({
+      interactive: false,
+      loginHint: cloudProfileRef.current?.email || undefined,
+    });
+
+    if (quietRes.ok && quietRes.accessToken) {
+      setCloudAuthStatus('connected');
+      if (quietRes.profile) setCloudProfile(quietRes.profile);
+      setCloudError(null);
+      scheduleTokenRefreshRef.current();
+      return quietRes.accessToken;
+    }
+
+    if (quietRes.reason === 'offline') {
+      setCloudSyncPhase('offline');
+      setCloudError(
+        quietRes.message ||
+          'No network connection — your edits are saved locally and will sync when back online.'
+      );
+      return null;
+    }
+
+    setCloudAuthStatus('needs_reconnect');
+    setCloudSyncPhase('error');
+    setCloudError(
+      quietRes.message || 'Session expired — tap Reconnect to resume Google Drive sync.'
+    );
+    return null;
+  }, []);
+
+  // Schedule quiet refresh ~2 minutes before Google's ~1 hour token expiration
+  useEffect(() => {
+    scheduleTokenRefreshRef.current = () => {
+      if (cloudExpiryTimerRef.current !== null) {
+        window.clearTimeout(cloudExpiryTimerRef.current);
+        cloudExpiryTimerRef.current = null;
+      }
+      const expiresAt = getMemoryTokenExpiresAt();
+      if (!expiresAt || !cloudConnectedRef.current) return;
+      const delayMs = Math.max(15_000, expiresAt - Date.now() - 120_000);
+      cloudExpiryTimerRef.current = window.setTimeout(() => {
+        cloudExpiryTimerRef.current = null;
+        if (cloudConnectedRef.current && navigator.onLine !== false) {
+          void ensureValidCloudToken();
+        }
+      }, delayMs);
+    };
+  }, [ensureValidCloudToken]);
+
+  /**
+   * Serialized Drive appDataFolder sync:
+   * - Syncs `library.json` (photos metadata/edits/rating/flag/albums/snapshots, presets, settings)
+   *   using newest `updated_at` per photo.
+   * - Refreshes app cloud usage + Drive free space.
+   * - If "Back up original photos" is ON (and Wi-Fi policy allows), uploads missing originals
+   *   one at a time using resumable upload (skipping same photo_id + size).
+   */
+  const runCloudSync = useCallback(
+    async (opts: { manual?: boolean; retryAttempt?: number } = {}) => {
+      if (!cloudConnectedRef.current) return;
+      if (cloudSyncInFlightRef.current) {
+        cloudSyncQueuedRef.current = true;
+        return;
+      }
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setCloudSyncPhase('offline');
+        setCloudError('No network connection — your edits are saved locally and will sync when back online.');
+        return;
+      }
+
+      cloudSyncInFlightRef.current = true;
+      setCloudError(null);
+      setCloudSyncPhase('syncing_library');
+
+      let terminalPhase: CloudSyncPhase = 'idle';
+
+      try {
+        // Ensure pending IndexedDB auto-saves finish before exporting library.json
+        await autoSaveChainRef.current.catch(() => undefined);
+
+        const accessToken = await ensureValidCloudToken();
+        if (!accessToken) {
+          terminalPhase =
+            typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'error';
+          return;
+        }
+
+        const driveFiles = await listAppDataFiles(accessToken);
+        const syncResult = await syncLibraryMetadataWithDrive({
+          accessToken,
+          localSettings: settingsRef.current,
+          localPresets: userPresetsRef.current,
+          deletedPhotoLog: loadCloudDeletedLog(),
+          adjustmentEngine: getEngine(),
+          libraryThumbSize: LIBRARY_THUMB_SIZE,
+          fallbackPreviewDim: previewRefEdge,
+          appFiles: driveFiles,
+          onApplySettings: (mergedSettings) => {
+            settingsRef.current = mergedSettings;
+            setSettings(mergedSettings);
+            persistAppSettings(mergedSettings);
+          },
+          onApplyPresets: (mergedPresets) => {
+            userPresetsRef.current = mergedPresets;
+            setUserPresets(mergedPresets);
+            saveUserPresetsToLocalStorage(mergedPresets);
+          },
+        });
+
+        let latestFiles = syncResult.files;
+        cloudDriveFilesRef.current = latestFiles;
+
+        if (syncResult.changedLocal) {
+          await refreshLibrary();
+          // Refresh open editor metadata if another device updated rating/flag/snapshots
+          const openMeta = activePhotoMetaRef.current;
+          if (openMeta) {
+            const refreshed = await storageDb.getPhoto(openMeta.id);
+            if (refreshed) {
+              activePhotoMetaRef.current = refreshed;
+              setActivePhotoMeta(refreshed);
+            }
+          }
+        }
+
+        const nowTs = Date.now();
+        setCloudLastSyncedAt(nowTs);
+        saveCloudLastSyncedAt(nowTs);
+
+        const initialUsage = await fetchCloudStorageUsage(accessToken, latestFiles);
+        setCloudUsage(initialUsage);
+
+        // Optional original photo uploads (off by default, Wi-Fi only on by default)
+        if (settingsRef.current.cloudBackupOriginals) {
+          if (!isWifiReadyForUpload(settingsRef.current.cloudWifiOnly)) {
+            terminalPhase = 'waiting_wifi';
+          } else {
+            const [photosList, localOriginalIds] = await Promise.all([
+              storageDb.listPhotos(),
+              storageDb.listOriginalIds(),
+            ]);
+
+            const remoteByName = new Map<string, DriveFileMeta>();
+            latestFiles.forEach((f) => remoteByName.set(f.name, f));
+
+            const uploadQueue = photosList.filter((p) => {
+              if (p.cloudOnly || !localOriginalIds.has(p.id)) return false;
+              const existing = remoteByName.get(p.id);
+              const expectedSize = Number(p.originalSize) || 0;
+              // Skip photos already uploaded with matching photo_id and byte size
+              if (existing && expectedSize > 0 && Number(existing.size) === expectedSize) {
+                return false;
+              }
+              return true;
+            });
+
+            if (uploadQueue.length > 0) {
+              setCloudSyncPhase('uploading');
+              const controller = new AbortController();
+              cloudAbortControllerRef.current = controller;
+
+              for (let i = 0; i < uploadQueue.length; i += 1) {
+                if (controller.signal.aborted) break;
+                if (!isWifiReadyForUpload(settingsRef.current.cloudWifiOnly)) {
+                  terminalPhase = 'waiting_wifi';
+                  break;
+                }
+
+                const summary = uploadQueue[i];
+                const fullPhoto = await storageDb.getPhoto(summary.id);
+                if (!fullPhoto || !fullPhoto.originalBlob) continue;
+
+                const existingRemote = remoteByName.get(fullPhoto.id) || null;
+                if (
+                  existingRemote &&
+                  fullPhoto.originalBlob.size > 0 &&
+                  existingRemote.size === fullPhoto.originalBlob.size
+                ) {
+                  continue;
+                }
+
+                setCloudTransferProgress({
+                  currentIndex: i + 1,
+                  totalCount: uploadQueue.length,
+                  currentName: fullPhoto.name || fullPhoto.id,
+                  bytesDone: 0,
+                  bytesTotal: fullPhoto.originalBlob.size || 0,
+                  pct: Math.round((i / uploadQueue.length) * 100),
+                });
+
+                const uploadedMeta = await uploadOriginalPhotoResumable({
+                  accessToken,
+                  photo: fullPhoto,
+                  existingFile: existingRemote,
+                  signal: controller.signal,
+                  onProgress: (bytesDone, bytesTotal) => {
+                    const overallPct =
+                      ((i + bytesDone / Math.max(1, bytesTotal)) / uploadQueue.length) * 100;
+                    setCloudTransferProgress({
+                      currentIndex: i + 1,
+                      totalCount: uploadQueue.length,
+                      currentName: fullPhoto.name || fullPhoto.id,
+                      bytesDone,
+                      bytesTotal,
+                      pct: Math.round(overallPct),
+                    });
+                  },
+                });
+
+                latestFiles = [
+                  ...latestFiles.filter((f) => f.name !== uploadedMeta.name),
+                  uploadedMeta,
+                ];
+                cloudDriveFilesRef.current = latestFiles;
+                remoteByName.set(uploadedMeta.name, uploadedMeta);
+
+                const updatedUsage = await fetchCloudStorageUsage(accessToken, latestFiles);
+                setCloudUsage(updatedUsage);
+              }
+            }
+          }
+        }
+      } catch (err) {
+        if (err instanceof DriveApiError) {
+          if (err.code === 'token_expired') {
+            clearMemoryAccessToken();
+            if ((opts.retryAttempt || 0) === 0) {
+              cloudSyncInFlightRef.current = false;
+              cloudAbortControllerRef.current = null;
+              setCloudTransferProgress(null);
+              const refreshed = await ensureValidCloudToken();
+              if (refreshed) {
+                await runCloudSync({ ...opts, retryAttempt: 1 });
+                return;
+              }
+            }
+            setCloudAuthStatus('needs_reconnect');
+            setCloudError(err.message);
+            terminalPhase = 'error';
+          } else if (err.code === 'permission_denied') {
+            setCloudAuthStatus('needs_reconnect');
+            setCloudError(err.message);
+            terminalPhase = 'error';
+          } else if (err.code === 'offline') {
+            setCloudError(err.message);
+            terminalPhase = 'offline';
+          } else if (err.code === 'cancelled') {
+            terminalPhase = 'idle';
+          } else {
+            setCloudError(err.message);
+            terminalPhase = 'error';
+          }
+        } else {
+          setCloudError(
+            err instanceof Error ? err.message : 'Google Drive sync failed. Local edits are safe.'
+          );
+          terminalPhase = 'error';
+        }
+      } finally {
+        cloudAbortControllerRef.current = null;
+        cloudSyncInFlightRef.current = false;
+        setCloudTransferProgress(null);
+        setCloudSyncPhase(terminalPhase);
+        if (cloudSyncQueuedRef.current) {
+          cloudSyncQueuedRef.current = false;
+          window.setTimeout(() => {
+            void runCloudSync();
+          }, 400);
+        }
+      }
+    },
+    [ensureValidCloudToken, getEngine, previewRefEdge, refreshLibrary]
+  );
+
+  /**
+   * Schedules a background Drive sync (~3s after edits finish) whenever signed in.
+   */
+  const scheduleCloudSync = useCallback(
+    (delayMs = 3000) => {
+      if (!cloudConnectedRef.current) return;
+      if (cloudSyncTimerRef.current !== null) {
+        window.clearTimeout(cloudSyncTimerRef.current);
+      }
+      cloudSyncTimerRef.current = window.setTimeout(() => {
+        cloudSyncTimerRef.current = null;
+        void runCloudSync();
+      }, delayMs);
+    },
+    [runCloudSync]
+  );
+
+  const handleGoogleSignIn = useCallback(async () => {
+    setCloudAuthStatus('signing_in');
+    setCloudError(null);
+    const res = await requestGoogleAccessToken({ interactive: true });
+    if (!res.ok) {
+      setCloudAuthStatus('signed_out');
+      if (res.reason !== 'cancelled') {
+        const msg = res.message || 'Could not sign in with Google.';
+        setCloudError(msg);
+        showErrorToast(msg);
+      }
+      return;
+    }
+
+    setCloudConnected(true);
+    cloudConnectedRef.current = true;
+    setCloudAuthStatus('connected');
+    if (res.profile) setCloudProfile(res.profile);
+    scheduleTokenRefreshRef.current();
+    showToast('Signed in with Google');
+    void runCloudSync({ manual: true });
+  }, [runCloudSync, showErrorToast, showToast]);
+
+  const handleGoogleReconnect = useCallback(async () => {
+    setCloudAuthStatus('signing_in');
+    setCloudError(null);
+    const res = await requestGoogleAccessToken({
+      interactive: true,
+      loginHint: cloudProfileRef.current?.email || undefined,
+    });
+    if (!res.ok) {
+      setCloudAuthStatus('needs_reconnect');
+      if (res.reason !== 'cancelled') {
+        const msg = res.message || 'Could not reconnect to Google Drive.';
+        setCloudError(msg);
+        showErrorToast(msg);
+      }
+      return;
+    }
+
+    setCloudConnected(true);
+    cloudConnectedRef.current = true;
+    setCloudAuthStatus('connected');
+    if (res.profile) setCloudProfile(res.profile);
+    scheduleTokenRefreshRef.current();
+    showToast('Reconnected Google Drive');
+    void runCloudSync({ manual: true });
+  }, [runCloudSync, showErrorToast, showToast]);
+
+  const handleGoogleSignOut = useCallback(async () => {
+    cloudAbortControllerRef.current?.abort();
+    clearCloudTimers();
+    await signOutAndRevokeGoogleToken();
+    cloudConnectedRef.current = false;
+    cloudDriveFilesRef.current = [];
+    setCloudConnected(false);
+    setCloudAuthStatus('signed_out');
+    setCloudProfile(null);
+    setCloudSyncPhase('idle');
+    setCloudTransferProgress(null);
+    setCloudUsage(null);
+    setCloudError(null);
+    setCloudLastSyncedAt(null);
+    saveCloudLastSyncedAt(null);
+    showToast('Signed out — local photos remain on your device');
+  }, [clearCloudTimers, showToast]);
+
+  const handleCloudCancelTransfer = useCallback(() => {
+    cloudAbortControllerRef.current?.abort();
+    setCloudTransferProgress(null);
+    setCloudRestoringAll(false);
+    showToast('Cloud transfer cancelled');
+  }, [showToast]);
+
+  const handleRestoreAllFromCloud = useCallback(async () => {
+    if (cloudSyncInFlightRef.current || cloudRestoringAll) return;
+
+    const allList = await storageDb.listPhotos();
+    const missingOriginals = allList.filter((p) => p.cloudOnly);
+    if (missingOriginals.length === 0) {
+      showToast('All photos are already saved on this device');
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const msg = 'No network connection — connect to download cloud photos.';
+      setCloudSyncPhase('offline');
+      setCloudError(msg);
+      showErrorToast(msg);
+      return;
+    }
+
+    const token = await ensureValidCloudToken();
+    if (!token) {
+      showErrorToast('Session expired — tap Reconnect in Library or Settings first.');
+      return;
+    }
+
+    setCloudRestoringAll(true);
+    setCloudSyncPhase('restoring');
+    setCloudError(null);
+    const controller = new AbortController();
+    cloudAbortControllerRef.current = controller;
+
+    let restoredCount = 0;
+    let skippedMissingCount = 0;
+
+    try {
+      const driveFiles = await listAppDataFiles(token);
+      cloudDriveFilesRef.current = driveFiles;
+      const engine = getEngine();
+
+      for (let i = 0; i < missingOriginals.length; i += 1) {
+        if (controller.signal.aborted) break;
+        const photo = missingOriginals[i];
+        setCloudTransferProgress({
+          currentIndex: i + 1,
+          totalCount: missingOriginals.length,
+          currentName: photo.name || photo.id,
+          bytesDone: i,
+          bytesTotal: missingOriginals.length,
+          pct: Math.round(((i + 0.5) / missingOriginals.length) * 100),
+        });
+
+        try {
+          await downloadCloudOriginalToLocal({
+            accessToken: token,
+            photo,
+            driveFiles,
+            adjustmentEngine: engine,
+            libraryThumbSize: LIBRARY_THUMB_SIZE,
+            fallbackPreviewDim: previewRefEdge,
+            signal: controller.signal,
+          });
+          restoredCount += 1;
+        } catch (err) {
+          if (err instanceof DriveApiError && err.code === 'not_found') {
+            skippedMissingCount += 1;
+          } else {
+            throw err;
+          }
+        }
+      }
+
+      await refreshLibrary();
+      if (controller.signal.aborted) {
+        showToast(`Restored ${restoredCount} photo${restoredCount === 1 ? '' : 's'} before cancel`);
+      } else if (skippedMissingCount > 0 && restoredCount === 0) {
+        showToast('No original files backed up in Drive (only edits were synced)', 3500);
+      } else if (skippedMissingCount > 0) {
+        showToast(
+          `Restored ${restoredCount} photo${restoredCount === 1 ? '' : 's'} (${skippedMissingCount} had edits only)`,
+          3500
+        );
+      } else {
+        showToast(`Restored all ${restoredCount} photo${restoredCount === 1 ? '' : 's'} from Drive`);
+      }
+    } catch (err) {
+      if (err instanceof DriveApiError) {
+        if (err.code === 'token_expired' || err.code === 'permission_denied') {
+          setCloudAuthStatus('needs_reconnect');
+        }
+        if (err.code !== 'cancelled') {
+          setCloudError(err.message);
+          setCloudSyncPhase(err.code === 'offline' ? 'offline' : 'error');
+          showErrorToast(err.message);
+        }
+      } else {
+        const msg = err instanceof Error ? err.message : 'Restore from Drive failed.';
+        setCloudError(msg);
+        setCloudSyncPhase('error');
+        showErrorToast(msg);
+      }
+    } finally {
+      cloudAbortControllerRef.current = null;
+      setCloudTransferProgress(null);
+      setCloudRestoringAll(false);
+      setCloudSyncPhase((prev) => (prev === 'restoring' ? 'idle' : prev));
+    }
+  }, [cloudRestoringAll, ensureValidCloudToken, getEngine, previewRefEdge, refreshLibrary, showErrorToast, showToast]);
+
+  const handleDeleteCloudData = useCallback(() => {
+    setConfirmModal({
+      open: true,
+      title: 'Delete My Cloud Data',
+      message:
+        'Permanently delete your cloud library backup and all backed-up original photos from your Google Drive app folder? Photos on this device will not be deleted.',
+      confirmText: 'Delete Cloud Data',
+      isDanger: true,
+      onConfirm: async () => {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          showErrorToast('No network connection — connect to delete cloud data.');
+          return;
+        }
+        const token = await ensureValidCloudToken();
+        if (!token) {
+          showErrorToast('Session expired — tap Reconnect first, then delete cloud data.');
+          return;
+        }
+        cloudAbortControllerRef.current?.abort();
+        clearCloudTimers();
+        setCloudSyncPhase('deleting');
+        setCloudError(null);
+        try {
+          await deleteAllAppDataFiles(token);
+          cloudDriveFilesRef.current = [];
+          try {
+            localStorage.removeItem(CLOUD_DELETED_LOG_KEY);
+          } catch {
+            // ignore
+          }
+          setCloudLastSyncedAt(null);
+          saveCloudLastSyncedAt(null);
+          const refreshedUsage = await fetchCloudStorageUsage(token, []);
+          setCloudUsage(refreshedUsage);
+          setCloudSyncPhase('idle');
+          showToast('Deleted all app data from Google Drive');
+        } catch (err) {
+          const msg =
+            err instanceof DriveApiError
+              ? err.message
+              : 'Could not delete cloud data from Google Drive.';
+          setCloudError(msg);
+          setCloudSyncPhase('error');
+          showErrorToast(msg);
+        }
+      },
+    });
+  }, [clearCloudTimers, ensureValidCloudToken, showErrorToast, showToast]);
+
+  // Initial mount: load library, dismiss splash, show onboarding, and quietly sync if connected
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -769,10 +1703,34 @@ export const App: React.FC = () => {
           // ignore
         }
       }, 280);
+
+      // Only load Google Identity Services automatically on startup if user had connected
+      if (cloudConnectedRef.current && navigator.onLine !== false) {
+        void runCloudSync();
+      } else if (cloudConnectedRef.current && navigator.onLine === false) {
+        setCloudSyncPhase('offline');
+      }
     })();
+
+    const onOnline = () => {
+      if (!cloudConnectedRef.current) return;
+      setCloudError(null);
+      setCloudSyncPhase('idle');
+      void runCloudSync();
+    };
+    const onOffline = () => {
+      if (!cloudConnectedRef.current) return;
+      setCloudSyncPhase('offline');
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
 
     return () => {
       alive = false;
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      clearCloudTimers();
+      cloudAbortControllerRef.current?.abort();
       thumbUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
       thumbUrlsRef.current.clear();
       if (originalFileUrlRef.current) URL.revokeObjectURL(originalFileUrlRef.current);
@@ -808,7 +1766,7 @@ export const App: React.FC = () => {
       const origH = getSourceHeight(img);
       const rot = comp ? 0 : st.rotation || 0;
       const oriented = getOrientedDimensions(origW, origH, rot);
-      const cropActive = activeTabRef.current !== 'crop' && !comp;
+      const cropActive = activeOverlayToolRef.current !== 'crop' && !comp;
       const c = cropActive ? st.crop : { x: 0, y: 0, width: 1, height: 1 };
       return {
         width: Math.max(1, Math.round((c.width || 1) * oriented.width)),
@@ -997,7 +1955,7 @@ export const App: React.FC = () => {
     if (!overlay || !shade || !box) return;
     const visible =
       Boolean(originalImageRef.current) &&
-      activeTabRef.current === 'crop' &&
+      activeOverlayToolRef.current === 'crop' &&
       !isComparingOriginalRef.current &&
       !isShowingOriginalImgRef.current;
     if (!visible) {
@@ -1027,13 +1985,34 @@ export const App: React.FC = () => {
     shade.style.height = `${h}px`;
   }, [getDisplayedCanvasRect]);
 
+  const updateGeometryOverlayLayout = useCallback(() => {
+    const overlay = geometryOverlayRef.current;
+    if (!overlay) return;
+    const visible =
+      Boolean(originalImageRef.current) &&
+      activeOverlayToolRef.current === 'geometry' &&
+      !isComparingOriginalRef.current &&
+      !isShowingOriginalImgRef.current;
+    if (!visible) {
+      overlay.classList.add('is-hidden');
+      return;
+    }
+    const rect = getDisplayedCanvasRect();
+    if (rect.width < 4 || rect.height < 4) return;
+    overlay.classList.remove('is-hidden');
+    overlay.style.left = `${rect.left}px`;
+    overlay.style.top = `${rect.top}px`;
+    overlay.style.width = `${rect.width}px`;
+    overlay.style.height = `${rect.height}px`;
+  }, [getDisplayedCanvasRect]);
+
   const updateMaskOverlayLayout = useCallback(() => {
     const canvas = maskOverlayRef.current;
     if (!canvas) return;
     const img = originalImageRef.current;
     const visible =
       Boolean(img) &&
-      activeTabRef.current === 'masks' &&
+      activeOverlayToolRef.current === 'masks' &&
       !isComparingOriginalRef.current &&
       !isShowingOriginalImgRef.current;
     if (!visible || !img) {
@@ -1081,7 +2060,7 @@ export const App: React.FC = () => {
     const img = originalImageRef.current;
     const visible =
       Boolean(img) &&
-      activeTabRef.current === 'spot' &&
+      activeOverlayToolRef.current === 'spot' &&
       !isComparingOriginalRef.current &&
       !isShowingOriginalImgRef.current;
     if (!visible || !img) {
@@ -1122,6 +2101,69 @@ export const App: React.FC = () => {
     });
   }, [getDisplayedCanvasRect]);
 
+  const updateTextOverlayLayout = useCallback(() => {
+    const canvas = textOverlayRef.current;
+    if (!canvas) return;
+    const img = originalImageRef.current;
+    const layers = editStateRef.current.textLayers || [];
+    const isTextTab = activeOverlayToolRef.current === 'text';
+    const visible =
+      Boolean(img) &&
+      layers.length > 0 &&
+      showTextRef.current &&
+      !isComparingOriginalRef.current &&
+      !isShowingOriginalImgRef.current;
+
+    if (!visible || !img) {
+      canvas.classList.add('is-hidden');
+      canvas.classList.remove('is-interactive');
+      return;
+    }
+
+    const rect = getDisplayedCanvasRect();
+    // Use uncropped full bounds when Crop mode is active (matching editor preview render)
+    const applyCrop = activeOverlayToolRef.current !== 'crop' && !isComparingOriginalRef.current;
+    const tx = buildMaskTransformContext(
+      getSourceWidth(img),
+      getSourceHeight(img),
+      rect,
+      editStateRef.current,
+      applyCrop
+    );
+    if (!tx) {
+      canvas.classList.add('is-hidden');
+      canvas.classList.remove('is-interactive');
+      return;
+    }
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const pxW = Math.max(1, Math.round(rect.wrapW * dpr));
+    const pxH = Math.max(1, Math.round(rect.wrapH * dpr));
+    if (canvas.width !== pxW || canvas.height !== pxH) {
+      canvas.width = pxW;
+      canvas.height = pxH;
+    }
+    canvas.style.left = '0px';
+    canvas.style.top = '0px';
+    canvas.style.width = `${rect.wrapW}px`;
+    canvas.style.height = `${rect.wrapH}px`;
+    canvas.classList.remove('is-hidden');
+    if (isTextTab) {
+      canvas.classList.add('is-interactive');
+    } else {
+      canvas.classList.remove('is-interactive');
+    }
+
+    drawTextOverlayCanvas({
+      canvas,
+      tx,
+      layers,
+      selectedTextId: selectedTextIdRef.current,
+      showSelectionBox: isTextTab,
+      showText: showTextRef.current,
+    });
+  }, [getDisplayedCanvasRect]);
+
   const applyZoomTransform = useCallback(
     (opts: { skipOverlays?: boolean } = {}) => {
       const wrap = canvasWrapperRef.current;
@@ -1149,9 +2191,15 @@ export const App: React.FC = () => {
         if (!isShowingOriginalImgRef.current) {
           alignClippingOverlay();
           if (!opts.skipOverlays) {
-            if (activeTabRef.current === 'crop') updateCropOverlayLayout();
-            if (activeTabRef.current === 'masks') updateMaskOverlayLayout();
-            if (activeTabRef.current === 'spot') updateSpotOverlayLayout();
+            if (activeOverlayToolRef.current === 'crop') updateCropOverlayLayout();
+            else cropOverlayRef.current?.classList.add('is-hidden');
+            if (activeOverlayToolRef.current === 'geometry') updateGeometryOverlayLayout();
+            else geometryOverlayRef.current?.classList.add('is-hidden');
+            if (activeOverlayToolRef.current === 'masks') updateMaskOverlayLayout();
+            else maskOverlayRef.current?.classList.add('is-hidden');
+            if (activeOverlayToolRef.current === 'spot') updateSpotOverlayLayout();
+            else spotOverlayRef.current?.classList.add('is-hidden');
+            updateTextOverlayLayout();
           }
         }
         return;
@@ -1178,9 +2226,15 @@ export const App: React.FC = () => {
       if (!isShowingOriginalImgRef.current) {
         alignClippingOverlay();
         if (!opts.skipOverlays) {
-          if (activeTabRef.current === 'crop') updateCropOverlayLayout();
-          if (activeTabRef.current === 'masks') updateMaskOverlayLayout();
-          if (activeTabRef.current === 'spot') updateSpotOverlayLayout();
+          if (activeOverlayToolRef.current === 'crop') updateCropOverlayLayout();
+          else cropOverlayRef.current?.classList.add('is-hidden');
+          if (activeOverlayToolRef.current === 'geometry') updateGeometryOverlayLayout();
+          else geometryOverlayRef.current?.classList.add('is-hidden');
+          if (activeOverlayToolRef.current === 'masks') updateMaskOverlayLayout();
+          else maskOverlayRef.current?.classList.add('is-hidden');
+          if (activeOverlayToolRef.current === 'spot') updateSpotOverlayLayout();
+          else spotOverlayRef.current?.classList.add('is-hidden');
+          updateTextOverlayLayout();
         }
       }
     },
@@ -1193,8 +2247,10 @@ export const App: React.FC = () => {
       isHighDetailTileNeeded,
       positionZoomDetailCanvas,
       updateCropOverlayLayout,
+      updateGeometryOverlayLayout,
       updateMaskOverlayLayout,
       updateSpotOverlayLayout,
+      updateTextOverlayLayout,
     ]
   );
 
@@ -1219,7 +2275,7 @@ export const App: React.FC = () => {
           ec,
           histogramSampleCanvas,
           sCtx,
-          activeTabRef.current,
+          activeOverlayToolRef.current === 'crop' ? 'crop' : activeTabRef.current,
           isComparingOriginalRef.current,
           editStateRef.current,
           histogramBinsRef.current
@@ -1227,7 +2283,7 @@ export const App: React.FC = () => {
         if (ok) {
           setHasShadowClipping(histogramBinsRef.current.hasShadowClipping);
           setHasHighlightClipping(histogramBinsRef.current.hasHighlightClipping);
-          if (hc && settings.showHistogram && !histogramCollapsed) {
+          if (hc && !histogramCollapsed) {
             const hCtx = hc.getContext('2d');
             if (hCtx) {
               drawHistogramGraph(hc, hCtx, histogramBinsRef.current, histogramSmoothBufRef.current);
@@ -1265,7 +2321,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [alignClippingOverlay, getOffscreenCanvases, histogramCollapsed, settings.showHistogram]
+    [alignClippingOverlay, getOffscreenCanvases, histogramCollapsed]
   );
 
   // ---- High-res zoom detail tile renderer ----
@@ -1303,7 +2359,9 @@ export const App: React.FC = () => {
       const comparing = isComparingOriginalRef.current;
       const orientedFull = getOrientedDimensions(origW, origH, comparing ? 0 : st.rotation);
       const activeCrop =
-        activeTabRef.current !== 'crop' && !comparing ? st.crop : { x: 0, y: 0, width: 1, height: 1 };
+        activeOverlayToolRef.current !== 'crop' && !comparing
+          ? st.crop
+          : { x: 0, y: 0, width: 1, height: 1 };
       const totalAngleDeg = comparing ? 0 : st.rotation + st.straighten;
       const totalAngleRad = (totalAngleDeg * Math.PI) / 180;
       const cosA = Math.cos(totalAngleRad);
@@ -1385,7 +2443,7 @@ export const App: React.FC = () => {
         const tilePxPerOrig = tileW / Math.max(1, srcCropW);
         const detailRadiusScale = tilePxPerOrig / Math.max(1e-5, previewPxPerOrig);
         const showMaskIdx =
-          activeTabRef.current === 'masks' && showMaskOverlayRef.current && selectedMaskIdRef.current
+          activeOverlayToolRef.current === 'masks' && showMaskOverlayRef.current && selectedMaskIdRef.current
             ? st.masks.findIndex((m) => m.id === selectedMaskIdRef.current)
             : -1;
 
@@ -1479,13 +2537,13 @@ export const App: React.FC = () => {
 
       const st = editStateRef.current;
       const comparing = isComparingOriginalRef.current;
-      const applyCrop = activeTabRef.current !== 'crop' && !comparing;
+      const applyCrop = activeOverlayToolRef.current !== 'crop' && !comparing;
       const engine = getEngine();
 
       let renderSource: CanvasImageSource = previewSourceCanvas;
       if (!comparing) {
         const showMaskIndex =
-          activeTabRef.current === 'masks' &&
+          activeOverlayToolRef.current === 'masks' &&
           showMaskOverlayRef.current &&
           selectedMaskIdRef.current
             ? st.masks.findIndex((m) => m.id === selectedMaskIdRef.current)
@@ -1508,9 +2566,13 @@ export const App: React.FC = () => {
         ? { ...createDefaultEditState(), rotation: 0, straighten: 0 }
         : st;
 
-      // Compute high-resolution display target when zoomed
+      // Size preview canvas to match container CSS box * devicePixelRatio for crispness
       let targetOutW: number | undefined;
       let targetOutH: number | undefined;
+      const maxTex = engine.maxTextureSize || 4096;
+      const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 2));
+      const full = getFramedFullDimensions(displayState, comparing);
+
       if (zoomModeRef.current !== 'fit') {
         const oriented = getOrientedDimensions(
           previewSourceCanvas.width,
@@ -1520,15 +2582,28 @@ export const App: React.FC = () => {
         const crop = applyCrop ? displayState.crop : { x: 0, y: 0, width: 1, height: 1 };
         const baseOutW = Math.max(1, Math.round(crop.width * oriented.width));
         const baseOutH = Math.max(1, Math.round(crop.height * oriented.height));
-        const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 2));
-        const full = getFramedFullDimensions(displayState, comparing);
         const scale = getEffectiveZoomScale();
-        const maxTex = engine.maxTextureSize || 4096;
         const desiredW = Math.min(maxTex, Math.round(full.width * scale * dpr));
         const desiredH = Math.min(maxTex, Math.round(full.height * scale * dpr));
         if (desiredW > baseOutW || desiredH > baseOutH) {
           targetOutW = Math.max(baseOutW, Math.min(maxTex, desiredW));
           targetOutH = Math.max(baseOutH, Math.min(maxTex, desiredH));
+        }
+      } else {
+        const wrapW = Math.max(
+          0,
+          canvasWrapperRef.current?.clientWidth || stageRef.current?.clientWidth || 0
+        );
+        const wrapH = Math.max(
+          0,
+          canvasWrapperRef.current?.clientHeight || stageRef.current?.clientHeight || 0
+        );
+        if (wrapW >= 32 && wrapH >= 32) {
+          const fitCssScale = Math.max(0.01, Math.min(wrapW / full.width, wrapH / full.height));
+          const desiredFitW = Math.max(1, Math.min(maxTex, Math.round(full.width * fitCssScale * dpr)));
+          const desiredFitH = Math.max(1, Math.min(maxTex, Math.round(full.height * fitCssScale * dpr)));
+          targetOutW = desiredFitW;
+          targetOutH = desiredFitH;
         }
       }
 
@@ -1545,8 +2620,10 @@ export const App: React.FC = () => {
 
       applyZoomTransform({ skipOverlays: true });
       updateCropOverlayLayout();
+      updateGeometryOverlayLayout();
       updateMaskOverlayLayout();
       updateSpotOverlayLayout();
+      updateTextOverlayLayout();
       refreshHistogramAndClipping(!fast);
 
       if (isHighDetailTileNeeded()) {
@@ -1566,8 +2643,10 @@ export const App: React.FC = () => {
       refreshHistogramAndClipping,
       scheduleZoomDetailRender,
       updateCropOverlayLayout,
+      updateGeometryOverlayLayout,
       updateMaskOverlayLayout,
       updateSpotOverlayLayout,
+      updateTextOverlayLayout,
     ]
   );
 
@@ -1638,20 +2717,85 @@ export const App: React.FC = () => {
     [getEngine, getOffscreenCanvases]
   );
 
-  // Re-layout overlays & zoom on window resize
+  // Observe preview container & viewport size so overlays align in rAF during ~200 ms panel slides
+  // while heavy container * DPR full-shader renders debounce smoothly until the resize settles.
   useEffect(() => {
-    const onResize = () => {
-      if (activeView === 'editor' && originalImageRef.current) {
-        applyZoomTransform();
+    const syncLayoutOnResize = () => {
+      const nextTier = getViewportTier(window.innerWidth);
+      setViewportTier((prev) => (prev === nextTier ? prev : nextTier));
+
+      if (activeView !== 'editor' || !originalImageRef.current) return;
+
+      if (resizeRafRef.current === null) {
+        resizeRafRef.current = requestAnimationFrame(() => {
+          resizeRafRef.current = null;
+          if (!originalImageRef.current) return;
+          // Instant 60fps overlay & zoom alignment using current displayed canvas CSS rect
+          applyZoomTransform();
+          syncZoomIndicatorState();
+        });
+      }
+
+      if (resizeRenderTimerRef.current !== null) {
+        window.clearTimeout(resizeRenderTimerRef.current);
+      }
+      resizeRenderTimerRef.current = window.setTimeout(() => {
+        resizeRenderTimerRef.current = null;
+        const img = originalImageRef.current;
+        if (!img) return;
+        const { previewSourceCanvas } = getOffscreenCanvases();
+        const engine = getEngine();
+        const neededDim = getTargetPreviewDimension(
+          canvasWrapperRef.current,
+          stageRef.current,
+          engine
+        );
+        const curEdge = Math.max(previewSourceCanvas.width, previewSourceCanvas.height);
+        const origLong = Math.max(getSourceWidth(img), getSourceHeight(img));
+        if (neededDim > curEdge * 1.15 && origLong > curEdge) {
+          preparePreviewFromOriginal(img);
+        }
+        renderPreviewNow(false);
         syncZoomIndicatorState();
         if (isHighDetailTileNeeded()) {
-          scheduleZoomDetailRender({ delayMs: 80 });
+          scheduleZoomDetailRender({ delayMs: 40 });
         }
+      }, 150);
+    };
+
+    const stageEl = stageRef.current;
+    let observer: ResizeObserver | null = null;
+    if (stageEl && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(syncLayoutOnResize);
+      observer.observe(stageEl);
+    }
+    window.addEventListener('resize', syncLayoutOnResize);
+    window.addEventListener('orientationchange', syncLayoutOnResize);
+
+    return () => {
+      if (observer) observer.disconnect();
+      window.removeEventListener('resize', syncLayoutOnResize);
+      window.removeEventListener('orientationchange', syncLayoutOnResize);
+      if (resizeRafRef.current !== null) {
+        cancelAnimationFrame(resizeRafRef.current);
+        resizeRafRef.current = null;
+      }
+      if (resizeRenderTimerRef.current !== null) {
+        window.clearTimeout(resizeRenderTimerRef.current);
+        resizeRenderTimerRef.current = null;
       }
     };
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, [activeView, applyZoomTransform, isHighDetailTileNeeded, scheduleZoomDetailRender, syncZoomIndicatorState]);
+  }, [
+    activeView,
+    applyZoomTransform,
+    getEngine,
+    getOffscreenCanvases,
+    isHighDetailTileNeeded,
+    preparePreviewFromOriginal,
+    renderPreviewNow,
+    scheduleZoomDetailRender,
+    syncZoomIndicatorState,
+  ]);
 
   // ---- Auto-save & History management ----
   const autoSaveActivePhoto = useCallback(
@@ -1685,6 +2829,17 @@ export const App: React.FC = () => {
               true,
               snapshotState
             );
+            if (Array.isArray(snapshotState.textLayers) && snapshotState.textLayers.length > 0) {
+              await ensureBundledFontsLoaded(snapshotState.textLayers);
+              drawTextLayersOnFramedCanvas(
+                tempCanvas,
+                tempCtx,
+                previewSourceCanvas.width,
+                previewSourceCanvas.height,
+                snapshotState,
+                true
+              );
+            }
             newThumbBlob = await createThumbnailBlob(tempCanvas, LIBRARY_THUMB_SIZE);
             tempCanvas.width = 0;
             tempCanvas.height = 0;
@@ -1714,13 +2869,16 @@ export const App: React.FC = () => {
             setAutosaveVisible(false);
             autosaveTimerRef.current = null;
           }, 1500);
+
+          // Auto-sync updated edits ~3 seconds after user finishes editing
+          scheduleCloudSync(3000);
         } catch (err) {
           console.warn('Auto-save skipped:', err);
         }
       });
       autoSaveChainRef.current = task.catch(() => undefined);
     },
-    [getEngine, getOffscreenCanvases, rebuildPhotoThumbUrl]
+    [getEngine, getOffscreenCanvases, rebuildPhotoThumbUrl, scheduleCloudSync]
   );
 
   const commitHistoryStep = useCallback(
@@ -1766,16 +2924,18 @@ export const App: React.FC = () => {
     setHistoryIndex(0);
   }, []);
 
+  const syncPendingBaselinesFromState = useCallback((state: EditState) => {
+    const next = capturePendingToolBaselines(state);
+    pendingBaselinesRef.current = next;
+    setPendingBaselines(next);
+  }, []);
+
   const applyEditStateFromHistory = useCallback(
     (nextState: EditState) => {
       const cloned = cloneEditState(nextState);
       editStateRef.current = cloned;
       setEditState(cloned);
-      setCropSessionBaseline({
-        crop: { ...cloned.crop },
-        rotation: cloned.rotation,
-        straighten: cloned.straighten,
-      });
+      syncPendingBaselinesFromState(cloned);
       const maskExists = selectedMaskIdRef.current && cloned.masks.some((m) => m.id === selectedMaskIdRef.current);
       if (!maskExists) {
         const firstMaskId = cloned.masks[0]?.id || null;
@@ -1787,10 +2947,18 @@ export const App: React.FC = () => {
         selectedSpotIndexRef.current = nextIdx;
         setSelectedSpotIndex(nextIdx);
       }
+      const textExists =
+        selectedTextIdRef.current &&
+        cloned.textLayers.some((t) => t.id === selectedTextIdRef.current);
+      if (!textExists) {
+        const lastTextId = cloned.textLayers[cloned.textLayers.length - 1]?.id || null;
+        selectedTextIdRef.current = lastTextId;
+        setSelectedTextId(lastTextId);
+      }
       schedulePreviewRender(false);
       autoSaveActivePhoto(cloned);
     },
-    [autoSaveActivePhoto, schedulePreviewRender]
+    [autoSaveActivePhoto, schedulePreviewRender, syncPendingBaselinesFromState]
   );
 
   const handleJumpHistory = useCallback(
@@ -1814,45 +2982,148 @@ export const App: React.FC = () => {
     handleJumpHistory(historyIndexRef.current + 1);
   }, [handleJumpHistory]);
 
-  // ---- Crop session helpers ----
-  const cropHasPending = useMemo(() => {
-    return !areCropBaselinesEqual(cropSessionBaseline, editState);
-  }, [cropSessionBaseline, editState]);
-
-  const applyCropChanges = useCallback(
-    (opts: { silent?: boolean } = {}) => {
-      const st = editStateRef.current;
-      const baseline = cropSessionBaselineRef.current;
-      if (areCropBaselinesEqual(baseline, st)) return;
-      const nextBaseline: CropBaseline = {
-        crop: { ...st.crop },
-        rotation: st.rotation,
-        straighten: st.straighten,
-      };
-      cropSessionBaselineRef.current = nextBaseline;
-      setCropSessionBaseline(nextBaseline);
-      commitHistoryStep(undefined, st);
-      schedulePreviewRender(false);
-      if (!opts.silent) {
-        showToast('Crop applied', 1600);
-      }
-    },
-    [commitHistoryStep, schedulePreviewRender, showToast]
+  // ---- Pending Tool Session Helpers (Crop, Geometry, Masks, Spots, Text) ----
+  const hasPendingForTab = useCallback(
+    (tab: EditorTabKey) => hasPendingChangesForTool(tab, pendingBaselines, editState),
+    [editState, pendingBaselines]
   );
 
-  const cancelCropChanges = useCallback(() => {
-    const baseline = cropSessionBaselineRef.current;
-    if (!baseline) return;
-    const restored: EditState = {
-      ...editStateRef.current,
-      crop: { ...baseline.crop },
-      rotation: baseline.rotation,
-      straighten: baseline.straighten,
-    };
-    editStateRef.current = restored;
-    setEditState(restored);
-    schedulePreviewRender(false);
-  }, [schedulePreviewRender]);
+  const commitPendingToolIfChanged = useCallback(
+    (tool: PendingToolKey, opts: { silent?: boolean } = {}) => {
+      const st = editStateRef.current;
+      const base = pendingBaselinesRef.current;
+      const changed = hasPendingChangesForTool(tool, base, st);
+      if (changed) {
+        syncPendingBaselinesFromState(st);
+        commitHistoryStep(PENDING_TOOL_STEP_LABELS[tool], st);
+        if (!opts.silent) {
+          showToast(PENDING_TOOL_APPLY_TOASTS[tool], 1500);
+        }
+      }
+      return changed;
+    },
+    [commitHistoryStep, showToast, syncPendingBaselinesFromState]
+  );
+
+  const commitAllDirtyPendingTools = useCallback(
+    (opts: { silent?: boolean; clearOverlay?: boolean } = {}) => {
+      const tools: PendingToolKey[] = ['crop', 'geometry', 'masks', 'spot', 'text'];
+      tools.forEach((t) => {
+        commitPendingToolIfChanged(t, { silent: opts.silent });
+      });
+      if (opts.clearOverlay && activeOverlayToolRef.current !== null) {
+        activeOverlayToolRef.current = null;
+        setActiveOverlayTool(null);
+      }
+    },
+    [commitPendingToolIfChanged]
+  );
+
+  const handleApplyToolSession = useCallback(
+    (
+      tab: EditorTabKey,
+      opts: { silent?: boolean; minimizePhone?: boolean; collapseDesktopSection?: boolean } = {}
+    ) => {
+      const minimizePhone = opts.minimizePhone !== undefined ? opts.minimizePhone : true;
+      const collapseDesktop =
+        opts.collapseDesktopSection !== undefined ? opts.collapseDesktopSection : true;
+
+      if (isPendingToolKey(tab)) {
+        commitPendingToolIfChanged(tab, { silent: opts.silent });
+        if (activeOverlayToolRef.current === tab) {
+          activeOverlayToolRef.current = null;
+          setActiveOverlayTool(null);
+        }
+      }
+
+      if (viewportTierRef.current === 'phone') {
+        if (minimizePhone) {
+          phoneSheetStateRef.current = 'collapsed';
+          setPhoneSheetState('collapsed');
+        }
+      } else if (collapseDesktop && tab !== 'presets' && tab !== 'snapshots' && tab !== 'history') {
+        const key = tab as RightToolSectionKey;
+        const next = { ...desktopOpenSectionsRef.current, [key]: false };
+        desktopOpenSectionsRef.current = next;
+        setDesktopOpenSections(next);
+      }
+
+      requestAnimationFrame(() => renderPreviewNow(false));
+    },
+    [commitPendingToolIfChanged, renderPreviewNow]
+  );
+
+  const handleCancelPendingToolSession = useCallback(
+    (
+      tool: PendingToolKey,
+      opts: { minimizePhone?: boolean; collapseDesktopSection?: boolean } = {}
+    ) => {
+      const minimizePhone = opts.minimizePhone !== undefined ? opts.minimizePhone : true;
+      const collapseDesktop =
+        opts.collapseDesktopSection !== undefined ? opts.collapseDesktopSection : true;
+      const baseline = pendingBaselinesRef.current;
+
+      if (baseline && hasPendingChangesForTool(tool, baseline, editStateRef.current)) {
+        let restored: EditState = editStateRef.current;
+        if (tool === 'crop') {
+          restored = { ...editStateRef.current, crop: { ...baseline.crop } };
+        } else if (tool === 'geometry') {
+          restored = {
+            ...editStateRef.current,
+            rotation: baseline.geometry.rotation,
+            straighten: baseline.geometry.straighten,
+          };
+        } else if (tool === 'masks') {
+          const restoredMasks = cloneMasksList(baseline.masks);
+          restored = { ...editStateRef.current, masks: restoredMasks };
+          if (!restoredMasks.some((m) => m.id === selectedMaskIdRef.current)) {
+            const nextId = restoredMasks[0]?.id || null;
+            selectedMaskIdRef.current = nextId;
+            setSelectedMaskId(nextId);
+          }
+        } else if (tool === 'spot') {
+          const restoredSpots = cloneSpotsList(baseline.spot);
+          restored = { ...editStateRef.current, spots: restoredSpots };
+          if (selectedSpotIndexRef.current >= restoredSpots.length) {
+            const nextIdx = restoredSpots.length - 1;
+            selectedSpotIndexRef.current = nextIdx;
+            setSelectedSpotIndex(nextIdx);
+          }
+        } else if (tool === 'text') {
+          const restoredText = cloneTextLayers(baseline.text);
+          restored = { ...editStateRef.current, textLayers: restoredText };
+          if (!restoredText.some((t) => t.id === selectedTextIdRef.current)) {
+            const nextTextId = restoredText[restoredText.length - 1]?.id || null;
+            selectedTextIdRef.current = nextTextId;
+            setSelectedTextId(nextTextId);
+          }
+        }
+        editStateRef.current = restored;
+        setEditState(restored);
+        syncPendingBaselinesFromState(restored);
+      }
+
+      if (activeOverlayToolRef.current === tool) {
+        activeOverlayToolRef.current = null;
+        setActiveOverlayTool(null);
+      }
+
+      if (viewportTierRef.current === 'phone') {
+        if (minimizePhone) {
+          phoneSheetStateRef.current = 'collapsed';
+          setPhoneSheetState('collapsed');
+        }
+      } else if (collapseDesktop) {
+        const key = tool as RightToolSectionKey;
+        const next = { ...desktopOpenSectionsRef.current, [key]: false };
+        desktopOpenSectionsRef.current = next;
+        setDesktopOpenSections(next);
+      }
+
+      requestAnimationFrame(() => renderPreviewNow(false));
+    },
+    [renderPreviewNow, syncPendingBaselinesFromState]
+  );
 
   // ---- Load Photo into Editor ----
   const openRawWarningDialog = useCallback((message: string) => {
@@ -1892,6 +3163,52 @@ export const App: React.FC = () => {
         }
         record = fetched;
       }
+
+      // On-demand single-photo download when restored metadata is marked "In cloud"
+      if (!record.originalBlob && record.cloudOnly) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          showErrorToast('You are offline — connect to download this photo from Google Drive.');
+          return;
+        }
+        if (!cloudConnectedRef.current) {
+          showErrorToast('Sign in with Google to download this photo from Drive.');
+          return;
+        }
+        const token = await ensureValidCloudToken();
+        if (!token) {
+          showErrorToast('Session expired — tap Reconnect in Library or Settings to download this photo.');
+          return;
+        }
+        try {
+          showToast(`Downloading "${record.name}" from Google Drive…`, 4000);
+          const driveFiles = await listAppDataFiles(token);
+          cloudDriveFilesRef.current = driveFiles;
+          record = await downloadCloudOriginalToLocal({
+            accessToken: token,
+            photo: record,
+            driveFiles,
+            adjustmentEngine: getEngine(),
+            libraryThumbSize: LIBRARY_THUMB_SIZE,
+            fallbackPreviewDim: previewRefEdge,
+          });
+          await refreshLibrary();
+        } catch (err) {
+          const msg =
+            err instanceof DriveApiError
+              ? err.message
+              : `Could not download "${record.name}" from Google Drive.`;
+          if (
+            err instanceof DriveApiError &&
+            (err.code === 'token_expired' || err.code === 'permission_denied')
+          ) {
+            setCloudAuthStatus('needs_reconnect');
+          }
+          setCloudError(msg);
+          showErrorToast(msg);
+          return;
+        }
+      }
+
       const blob = record.originalBlob;
       if (!blob) {
         showErrorToast('Original photo bytes missing');
@@ -2021,23 +3338,35 @@ export const App: React.FC = () => {
       if (!loadedState.grainSeed) loadedState.grainSeed = generatePhotoGrainSeed();
       editStateRef.current = loadedState;
       setEditState(loadedState);
-      setCropSessionBaseline({
-        crop: { ...loadedState.crop },
-        rotation: loadedState.rotation,
-        straighten: loadedState.straighten,
-      });
+      syncPendingBaselinesFromState(loadedState);
+      activeOverlayToolRef.current = null;
+      setActiveOverlayTool(null);
       const firstMask = loadedState.masks[0]?.id || null;
       selectedMaskIdRef.current = firstMask;
       setSelectedMaskId(firstMask);
       const lastSpotIdx = loadedState.spots.length - 1;
       selectedSpotIndexRef.current = lastSpotIdx;
       setSelectedSpotIndex(lastSpotIdx);
+      const lastTextId = loadedState.textLayers[loadedState.textLayers.length - 1]?.id || null;
+      selectedTextIdRef.current = lastTextId;
+      setSelectedTextId(lastTextId);
+      showTextRef.current = true;
+      setShowText(true);
       resetHistoryForLoadedPhoto(loadedState);
 
       zoomModeRef.current = 'fit';
       zoomPanRef.current = { x: 0, y: 0 };
       setZoomMode('fit');
       setZoomIndicatorLabel('Fit');
+      // Restore remembered last-used tool, starting minimized on phones so the photo stays large
+      const remembered = readStoredLastUsedTool();
+      activeTabRef.current = remembered;
+      setActiveTab(remembered);
+      lastUsedToolRef.current = remembered;
+      setLastUsedTool(remembered);
+      phoneSheetStateRef.current = 'collapsed';
+      setPhoneSheetState('collapsed');
+      setPhonePanelHidden(false);
 
       setActiveView('editor');
 
@@ -2046,6 +3375,11 @@ export const App: React.FC = () => {
         preparePreviewFromOriginal(img!);
         renderPreviewNow(false);
         syncZoomIndicatorState();
+        if (loadedState.textLayers.length > 0) {
+          void ensureBundledFontsLoaded(loadedState.textLayers).then(() => {
+            updateTextOverlayLayout();
+          });
+        }
       });
 
       // Step 2: Background RAW upgrade from embedded JPEG to LibRaw half-resolution linear decode
@@ -2105,12 +3439,19 @@ export const App: React.FC = () => {
     },
     [
       clearZoomDetailTile,
+      ensureValidCloudToken,
+      getEngine,
       openRawWarningDialog,
       preparePreviewFromOriginal,
+      previewRefEdge,
+      refreshLibrary,
       renderPreviewNow,
       resetHistoryForLoadedPhoto,
       showErrorToast,
+      showToast,
+      syncPendingBaselinesFromState,
       syncZoomIndicatorState,
+      updateTextOverlayLayout,
     ]
   );
 
@@ -2263,6 +3604,7 @@ export const App: React.FC = () => {
 
       if (importedCount > 0) {
         await refreshLibrary();
+        scheduleCloudSync(3000);
         if (files.length === 1 && firstImported) {
           await openPhotoInEditor(firstImported);
         } else {
@@ -2270,7 +3612,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [activeAlbumId, openPhotoInEditor, refreshLibrary, showErrorToast, showToast]
+    [activeAlbumId, openPhotoInEditor, refreshLibrary, scheduleCloudSync, showErrorToast, showToast]
   );
 
   const triggerImportPicker = useCallback(() => {
@@ -2282,9 +3624,7 @@ export const App: React.FC = () => {
 
   // ---- Navigation between Library & Editor ----
   const handleBackToLibrary = useCallback(async () => {
-    if (activeTabRef.current === 'crop' && !areCropBaselinesEqual(cropSessionBaselineRef.current, editStateRef.current)) {
-      applyCropChanges({ silent: true });
-    }
+    commitAllDirtyPendingTools({ silent: true, clearOverlay: true });
     if (isWbEyedropperActiveRef.current) {
       setIsWbEyedropperActive(false);
     }
@@ -2297,7 +3637,7 @@ export const App: React.FC = () => {
     }
     setActiveView('library');
     void refreshLibrary();
-  }, [applyCropChanges, refreshLibrary]);
+  }, [commitAllDirtyPendingTools, refreshLibrary]);
 
   const handleOpenEditor = useCallback(() => {
     if (!originalImageRef.current && !activePhotoMetaRef.current) return;
@@ -2310,26 +3650,182 @@ export const App: React.FC = () => {
 
   const handleSelectTab = useCallback(
     (tab: EditorTabKey) => {
-      if (activeTabRef.current === tab) return;
-      if (activeTabRef.current === 'crop' && !areCropBaselinesEqual(cropSessionBaselineRef.current, editStateRef.current)) {
-        applyCropChanges({ silent: true });
+      const prevOverlay = activeOverlayToolRef.current;
+      if (prevOverlay && prevOverlay !== tab) {
+        commitPendingToolIfChanged(prevOverlay, { silent: true });
       }
       if (isWbEyedropperActiveRef.current && tab !== 'color') {
         setIsWbEyedropperActive(false);
       }
+
       activeTabRef.current = tab;
       setActiveTab(tab);
-      if (tab === 'crop') {
-        setCropSessionBaseline({
-          crop: { ...editStateRef.current.crop },
-          rotation: editStateRef.current.rotation,
-          straighten: editStateRef.current.straighten,
-        });
+      lastUsedToolRef.current = tab;
+      setLastUsedTool(tab);
+      writeStoredLastUsedTool(tab);
+
+      if (isPendingToolKey(tab)) {
+        if (prevOverlay !== tab) {
+          syncPendingBaselinesFromState(editStateRef.current);
+        }
+        activeOverlayToolRef.current = tab;
+        setActiveOverlayTool(tab);
+      } else if (prevOverlay !== null) {
+        activeOverlayToolRef.current = null;
+        setActiveOverlayTool(null);
       }
+
       requestAnimationFrame(() => renderPreviewNow(false));
     },
-    [applyCropChanges, renderPreviewNow]
+    [commitPendingToolIfChanged, renderPreviewNow, syncPendingBaselinesFromState]
   );
+
+  // Desktop / Tablet section accordion & rail actions
+  const handleToggleDesktopSection = useCallback(
+    (key: RightToolSectionKey) => {
+      const nextOpen = !desktopOpenSectionsRef.current[key];
+      const nextMap = { ...desktopOpenSectionsRef.current, [key]: nextOpen };
+      desktopOpenSectionsRef.current = nextMap;
+      setDesktopOpenSections(nextMap);
+
+      focusedDesktopToolRef.current = key;
+      setFocusedDesktopTool(key);
+
+      if (nextOpen) {
+        if (isPendingToolKey(key)) {
+          if (activeOverlayToolRef.current && activeOverlayToolRef.current !== key) {
+            commitPendingToolIfChanged(activeOverlayToolRef.current, { silent: true });
+          }
+          if (activeOverlayToolRef.current !== key) {
+            syncPendingBaselinesFromState(editStateRef.current);
+          }
+          activeOverlayToolRef.current = key;
+          setActiveOverlayTool(key);
+        } else if (activeOverlayToolRef.current !== null) {
+          commitPendingToolIfChanged(activeOverlayToolRef.current, { silent: true });
+          activeOverlayToolRef.current = null;
+          setActiveOverlayTool(null);
+        }
+      } else if (activeOverlayToolRef.current === key) {
+        commitPendingToolIfChanged(key, { silent: true });
+        activeOverlayToolRef.current = null;
+        setActiveOverlayTool(null);
+      }
+
+      requestAnimationFrame(() => renderPreviewNow(false));
+    },
+    [commitPendingToolIfChanged, renderPreviewNow, syncPendingBaselinesFromState]
+  );
+
+  const handleFocusDesktopSection = useCallback(
+    (key: RightToolSectionKey) => {
+      const nextMap = { ...desktopOpenSectionsRef.current, [key]: true };
+      desktopOpenSectionsRef.current = nextMap;
+      setDesktopOpenSections(nextMap);
+      focusedDesktopToolRef.current = key;
+      setFocusedDesktopTool(key);
+
+      if (isPendingToolKey(key)) {
+        if (activeOverlayToolRef.current && activeOverlayToolRef.current !== key) {
+          commitPendingToolIfChanged(activeOverlayToolRef.current, { silent: true });
+        }
+        if (activeOverlayToolRef.current !== key) {
+          syncPendingBaselinesFromState(editStateRef.current);
+        }
+        activeOverlayToolRef.current = key;
+        setActiveOverlayTool(key);
+      } else if (activeOverlayToolRef.current !== null) {
+        commitPendingToolIfChanged(activeOverlayToolRef.current, { silent: true });
+        activeOverlayToolRef.current = null;
+        setActiveOverlayTool(null);
+      }
+
+      requestAnimationFrame(() => renderPreviewNow(false));
+    },
+    [commitPendingToolIfChanged, renderPreviewNow, syncPendingBaselinesFromState]
+  );
+
+  const handleInteractDesktopSection = useCallback(
+    (key: RightToolSectionKey) => {
+      focusedDesktopToolRef.current = key;
+      setFocusedDesktopTool(key);
+      if (isPendingToolKey(key)) {
+        if (activeOverlayToolRef.current !== key) {
+          if (activeOverlayToolRef.current) {
+            commitPendingToolIfChanged(activeOverlayToolRef.current, { silent: true });
+          }
+          syncPendingBaselinesFromState(editStateRef.current);
+          activeOverlayToolRef.current = key;
+          setActiveOverlayTool(key);
+          requestAnimationFrame(() => renderPreviewNow(false));
+        }
+      } else if (activeOverlayToolRef.current !== null) {
+        commitPendingToolIfChanged(activeOverlayToolRef.current, { silent: true });
+        activeOverlayToolRef.current = null;
+        setActiveOverlayTool(null);
+        requestAnimationFrame(() => renderPreviewNow(false));
+      }
+    },
+    [commitPendingToolIfChanged, renderPreviewNow, syncPendingBaselinesFromState]
+  );
+
+  // Star rating in editor (persists directly in metadata; creates NO Undo/Redo step)
+  const handleSetActivePhotoRating = useCallback(
+    async (starValue: number, opts: { directSet?: boolean } = {}) => {
+      const meta = activePhotoMetaRef.current;
+      if (!meta) return;
+      const clamped = Math.max(0, Math.min(5, Math.round(starValue)));
+      const nextRating = !opts.directSet && meta.rating === clamped ? 0 : clamped;
+      const now = Date.now();
+      const optimistic: PhotoRecord = { ...meta, rating: nextRating, updatedAt: now };
+      activePhotoMetaRef.current = optimistic;
+      setActivePhotoMeta(optimistic);
+      const updated = await storageDb.updatePhotoMeta(meta.id, {
+        rating: nextRating,
+        updatedAt: now,
+      });
+      if (updated) {
+        activePhotoMetaRef.current = updated;
+        setActivePhotoMeta(updated);
+      }
+      void refreshLibrary();
+      scheduleCloudSync(3000);
+    },
+    [refreshLibrary, scheduleCloudSync]
+  );
+
+  const handleToggleHistogramCollapse = useCallback(() => {
+    setHistogramCollapsed((prev) => {
+      const next = !prev;
+      writeStoredBoolean(HISTOGRAM_COLLAPSED_STORAGE_KEY, next);
+      if (!next) {
+        requestAnimationFrame(() => refreshHistogramAndClipping(true));
+      }
+      return next;
+    });
+  }, [refreshHistogramAndClipping]);
+
+  const handleToggleLeftPanel = useCallback(() => {
+    setLeftPanelOpen((prev) => {
+      const next = !prev;
+      writeStoredBoolean(LEFT_PANEL_OPEN_STORAGE_KEY, next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleRightPanel = useCallback(() => {
+    setRightPanelOpen((prev) => {
+      const next = !prev;
+      writeStoredBoolean(RIGHT_PANEL_OPEN_STORAGE_KEY, next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleMaximize = useCallback(() => {
+    setZoomPopoverOpen(false);
+    setEditorMenuOpen(false);
+    setIsMaximized((prev) => !prev);
+  }, []);
 
   // ---- Generic Slider Handlers (Light, Color, Detail, Effects) ----
   const handleScalarInput = useCallback(
@@ -2636,7 +4132,7 @@ export const App: React.FC = () => {
     handleCurveChange(activeCurveChannel, curveUtils.createDefaultChannelCurve(), true);
   }, [activeCurveChannel, handleCurveChange]);
 
-  // ---- Masks handlers & overlay pointer interactions ----
+  // ---- Masks handlers & overlay pointer interactions (committed as 1 Undo step via Apply) ----
   const handleAddMask = useCallback(
     (type: MaskType) => {
       if (editStateRef.current.masks.length >= maskUtils.MAX_MASKS) {
@@ -2660,10 +4156,13 @@ export const App: React.FC = () => {
         brushEraseModeRef.current = false;
         setBrushEraseMode(false);
       }
+      if (activeOverlayToolRef.current !== 'masks') {
+        activeOverlayToolRef.current = 'masks';
+        setActiveOverlayTool('masks');
+      }
       renderPreviewNow(false);
-      commitHistoryStep(undefined, next);
     },
-    [commitHistoryStep, renderPreviewNow, showToast]
+    [renderPreviewNow, showToast]
   );
 
   const handleDeleteMask = useCallback(
@@ -2676,27 +4175,25 @@ export const App: React.FC = () => {
       selectedMaskIdRef.current = nextSel;
       setSelectedMaskId(nextSel);
       renderPreviewNow(false);
-      commitHistoryStep('Mask deleted', next);
     },
-    [commitHistoryStep, renderPreviewNow]
+    [renderPreviewNow]
   );
 
   const updateSelectedMask = useCallback(
-    (updater: (m: MaskItem) => MaskItem, commit = false) => {
+    (updater: (m: MaskItem) => MaskItem, flushRender = false) => {
       const id = selectedMaskIdRef.current || editStateRef.current.masks[0]?.id;
       if (!id) return;
       const nextMasks = editStateRef.current.masks.map((m) => (m.id === id ? updater(m) : m));
       const next: EditState = { ...editStateRef.current, masks: nextMasks };
       editStateRef.current = next;
       setEditState(next);
-      if (commit) {
+      if (flushRender) {
         renderPreviewNow(false);
-        commitHistoryStep(undefined, next);
       } else {
         schedulePreviewRender(true);
       }
     },
-    [commitHistoryStep, renderPreviewNow, schedulePreviewRender]
+    [renderPreviewNow, schedulePreviewRender]
   );
 
   const onMaskPointerDown = useCallback(
@@ -2912,7 +4409,6 @@ export const App: React.FC = () => {
   const onMaskPointerUp = useCallback(
     (e: React.PointerEvent<HTMLCanvasElement>) => {
       if (!maskDragRef.current) return;
-      const wasBrush = maskDragRef.current.kind === 'brush';
       maskDragRef.current = null;
       try {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -2920,13 +4416,8 @@ export const App: React.FC = () => {
         // ignore
       }
       renderPreviewNow(false);
-      if (wasBrush) {
-        commitHistoryStep('Brush mask', editStateRef.current);
-      } else {
-        commitHistoryStep(undefined, editStateRef.current);
-      }
     },
-    [commitHistoryStep, renderPreviewNow]
+    [renderPreviewNow]
   );
 
   // ---- Spot removal handlers ----
@@ -3046,10 +4537,8 @@ export const App: React.FC = () => {
       selectedSpotIndexRef.current = newIndex;
       setSelectedSpotIndex(newIndex);
       renderPreviewNow(false);
-      commitHistoryStep(undefined, next);
     },
     [
-      commitHistoryStep,
       getDisplayedCanvasRect,
       getOffscreenCanvases,
       renderPreviewNow,
@@ -3113,9 +4602,444 @@ export const App: React.FC = () => {
         // ignore
       }
       renderPreviewNow(false);
-      commitHistoryStep('Spot edited', editStateRef.current);
     },
-    [commitHistoryStep, renderPreviewNow]
+    [renderPreviewNow]
+  );
+
+  // ---- Text Tool Actions & Interactive Canvas Gestures ----
+  const handleAddTextLayer = useCallback(() => {
+    const img = originalImageRef.current;
+    if (!img) return;
+    const currentLayers = editStateRef.current.textLayers || [];
+    if (currentLayers.length >= MAX_TEXT_LAYERS) {
+      showToast(`Maximum ${MAX_TEXT_LAYERS} text layers reached`, 2000);
+      return;
+    }
+
+    const dispRect = getDisplayedCanvasRect();
+    const tx = buildMaskTransformContext(
+      getSourceWidth(img),
+      getSourceHeight(img),
+      dispRect,
+      editStateRef.current,
+      true
+    );
+    const centerUv = tx
+      ? overlayPxToSourceUv(
+          dispRect.left + dispRect.width * 0.5,
+          dispRect.top + dispRect.height * 0.5,
+          tx
+        )
+      : { u: 0.5, v: 0.5 };
+
+    // Offset slightly if placing multiple layers consecutively so they remain easy to grab
+    const stagger = (currentLayers.length % 5) * 0.02;
+    const uprightRotation = -((editStateRef.current.rotation + editStateRef.current.straighten) % 360);
+    const newLayer = createDefaultTextLayer({
+      text: 'Tap to edit',
+      x: Math.max(0.05, Math.min(0.95, centerUv.u + stagger)),
+      y: Math.max(0.05, Math.min(0.95, centerUv.v + stagger)),
+      rotation: uprightRotation,
+    });
+
+    const nextLayers = [...currentLayers, newLayer];
+    const next: EditState = { ...editStateRef.current, textLayers: nextLayers };
+    editStateRef.current = next;
+    setEditState(next);
+    selectedTextIdRef.current = newLayer.id;
+    setSelectedTextId(newLayer.id);
+    if (!showTextRef.current) {
+      showTextRef.current = true;
+      setShowText(true);
+    }
+    if (activeOverlayToolRef.current !== 'text') {
+      activeOverlayToolRef.current = 'text';
+      setActiveOverlayTool('text');
+    }
+    void ensureBundledFontsLoaded([newLayer]).then(() => updateTextOverlayLayout());
+    updateTextOverlayLayout();
+  }, [getDisplayedCanvasRect, showToast, updateTextOverlayLayout]);
+
+  const openTextEditorForLayer = useCallback((layerId: string) => {
+    const layer = (editStateRef.current.textLayers || []).find((l) => l.id === layerId);
+    if (!layer) return;
+    selectedTextIdRef.current = layer.id;
+    setSelectedTextId(layer.id);
+    updateTextOverlayLayout();
+    setTextEditModal({
+      open: true,
+      layerId: layer.id,
+      initialText: layer.text,
+      fontId: layer.fontId,
+    });
+  }, [updateTextOverlayLayout]);
+
+  const patchTextLayer = useCallback(
+    (layerId: string, patch: Partial<TextLayer>, _commit: boolean, _explicitLabel?: string) => {
+      const currentLayers = editStateRef.current.textLayers || [];
+      let changed = false;
+      const nextLayers = currentLayers.map((l) => {
+        if (l.id !== layerId) return l;
+        changed = true;
+        return cloneTextLayer({ ...l, ...patch });
+      });
+      if (!changed) return;
+      const next: EditState = { ...editStateRef.current, textLayers: nextLayers };
+      editStateRef.current = next;
+      setEditState(next);
+      if (patch.fontId) {
+        const targetLayer = nextLayers.find((l) => l.id === layerId);
+        if (targetLayer) {
+          void ensureBundledFontsLoaded([targetLayer]).then(() => updateTextOverlayLayout());
+        }
+      }
+      updateTextOverlayLayout();
+    },
+    [updateTextOverlayLayout]
+  );
+
+  const handleToggleLayerVisible = useCallback(
+    (layerId: string) => {
+      const target = (editStateRef.current.textLayers || []).find((l) => l.id === layerId);
+      if (!target) return;
+      patchTextLayer(layerId, { visible: !target.visible }, false);
+    },
+    [patchTextLayer]
+  );
+
+  const handleDuplicateTextLayer = useCallback(
+    (layerId: string) => {
+      const currentLayers = editStateRef.current.textLayers || [];
+      if (currentLayers.length >= MAX_TEXT_LAYERS) {
+        showToast(`Maximum ${MAX_TEXT_LAYERS} text layers reached`, 2000);
+        return;
+      }
+      const source = currentLayers.find((l) => l.id === layerId);
+      if (!source) return;
+      const duplicate = createDefaultTextLayer({
+        ...source,
+        id: generateId('txt'),
+        x: Math.min(0.95, source.x + 0.04),
+        y: Math.min(0.95, source.y + 0.04),
+      });
+      const idx = currentLayers.findIndex((l) => l.id === layerId);
+      const nextLayers = [...currentLayers];
+      nextLayers.splice(idx + 1, 0, duplicate);
+      const next: EditState = { ...editStateRef.current, textLayers: nextLayers };
+      editStateRef.current = next;
+      setEditState(next);
+      selectedTextIdRef.current = duplicate.id;
+      setSelectedTextId(duplicate.id);
+      updateTextOverlayLayout();
+    },
+    [showToast, updateTextOverlayLayout]
+  );
+
+  const handleReorderTextLayer = useCallback(
+    (layerId: string, direction: 'forward' | 'backward') => {
+      const currentLayers = editStateRef.current.textLayers || [];
+      const idx = currentLayers.findIndex((l) => l.id === layerId);
+      if (idx < 0) return;
+      const targetIdx = direction === 'forward' ? idx + 1 : idx - 1;
+      if (targetIdx < 0 || targetIdx >= currentLayers.length) return;
+      const nextLayers = [...currentLayers];
+      const [item] = nextLayers.splice(idx, 1);
+      nextLayers.splice(targetIdx, 0, item);
+      const next: EditState = { ...editStateRef.current, textLayers: nextLayers };
+      editStateRef.current = next;
+      setEditState(next);
+      updateTextOverlayLayout();
+    },
+    [updateTextOverlayLayout]
+  );
+
+  const handleDeleteTextLayer = useCallback(
+    (layerId: string) => {
+      const currentLayers = editStateRef.current.textLayers || [];
+      const idx = currentLayers.findIndex((l) => l.id === layerId);
+      if (idx < 0) return;
+      const nextLayers = currentLayers.filter((l) => l.id !== layerId);
+      const next: EditState = { ...editStateRef.current, textLayers: nextLayers };
+      editStateRef.current = next;
+      setEditState(next);
+      if (selectedTextIdRef.current === layerId) {
+        const nextSelected =
+          nextLayers[Math.min(idx, nextLayers.length - 1)]?.id || null;
+        selectedTextIdRef.current = nextSelected;
+        setSelectedTextId(nextSelected);
+      }
+      updateTextOverlayLayout();
+    },
+    [updateTextOverlayLayout]
+  );
+
+  const onTextPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      const img = originalImageRef.current;
+      const canvas = textOverlayRef.current;
+      if (
+        !img ||
+        !canvas ||
+        activeOverlayToolRef.current !== 'text' ||
+        !showTextRef.current ||
+        isComparingOriginalRef.current ||
+        isShowingOriginalImgRef.current
+      ) {
+        return;
+      }
+
+      const rect = canvas.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      const dispRect = getDisplayedCanvasRect();
+      const tx = buildMaskTransformContext(
+        getSourceWidth(img),
+        getSourceHeight(img),
+        dispRect,
+        editStateRef.current,
+        true
+      );
+      if (!tx) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const layers = editStateRef.current.textLayers || [];
+
+      // Upgrade to 2-finger pinch & rotate if a second finger arrives while interacting
+      if (textPointersRef.current.size === 1 && textGestureRef.current) {
+        textPointersRef.current.set(e.pointerId, { x: px, y: py });
+        const targetLayer = layers.find((l) => l.id === textGestureRef.current!.layerId);
+        if (targetLayer) {
+          e.stopPropagation();
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
+          const pts = Array.from(textPointersRef.current.values());
+          const dx = pts[1].x - pts[0].x;
+          const dy = pts[1].y - pts[0].y;
+          textGestureRef.current = {
+            kind: 'pinch',
+            layerId: targetLayer.id,
+            startDist: Math.max(12, Math.hypot(dx, dy)),
+            startAngleRad: Math.atan2(dy, dx),
+            startMidPx: {
+              x: (pts[0].x + pts[1].x) * 0.5,
+              y: (pts[0].y + pts[1].y) * 0.5,
+            },
+            origFontSize: targetLayer.fontSize,
+            origRotation: targetLayer.rotation,
+            origX: targetLayer.x,
+            origY: targetLayer.y,
+            tx,
+            moved: true,
+          };
+          return;
+        }
+      }
+
+      const curSelected = selectedTextIdRef.current
+        ? layers.find((l) => l.id === selectedTextIdRef.current) || null
+        : null;
+
+      // 1. Check selected layer's corner resize/rotate handle first
+      if (curSelected && hitTestTextCornerHandle(ctx, px, py, curSelected, tx)) {
+        const handleInfo = getTextCornerHandlePosition(ctx, curSelected, tx);
+        e.stopPropagation();
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+        textPointersRef.current.clear();
+        textPointersRef.current.set(e.pointerId, { x: px, y: py });
+        textGestureRef.current = {
+          kind: 'corner',
+          layerId: curSelected.id,
+          centerPx: { x: handleInfo.centerX, y: handleInfo.centerY },
+          startDist: Math.max(12, Math.hypot(px - handleInfo.centerX, py - handleInfo.centerY)),
+          startAngleRad: Math.atan2(py - handleInfo.centerY, px - handleInfo.centerX),
+          origFontSize: curSelected.fontSize,
+          origRotation: curSelected.rotation,
+          moved: false,
+        };
+        return;
+      }
+
+      // 2. Check hitting any visible text layer body (topmost down)
+      const hitLayer = hitTestTextLayerBody(ctx, px, py, layers, tx);
+      if (hitLayer) {
+        e.stopPropagation();
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+        const wasAlreadySelected = selectedTextIdRef.current === hitLayer.id;
+        selectedTextIdRef.current = hitLayer.id;
+        setSelectedTextId(hitLayer.id);
+        updateTextOverlayLayout();
+
+        textPointersRef.current.clear();
+        textPointersRef.current.set(e.pointerId, { x: px, y: py });
+        textGestureRef.current = {
+          kind: 'move',
+          layerId: hitLayer.id,
+          wasAlreadySelected,
+          startPx: { x: px, y: py },
+          startUv: overlayPxToSourceUv(px, py, tx),
+          origX: hitLayer.x,
+          origY: hitLayer.y,
+          moved: false,
+        };
+      }
+      // 3. Empty background tap/drag: allow stage pan/zoom handlers to run untouched
+    },
+    [getDisplayedCanvasRect, updateTextOverlayLayout]
+  );
+
+  const onTextPointerMove = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      const gesture = textGestureRef.current;
+      const img = originalImageRef.current;
+      const canvas = textOverlayRef.current;
+      if (!gesture || !img || !canvas) return;
+
+      const rect = canvas.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      if (textPointersRef.current.has(e.pointerId)) {
+        textPointersRef.current.set(e.pointerId, { x: px, y: py });
+      }
+
+      const unwrapDeltaDeg = (deltaRad: number) => {
+        let deg = (deltaRad * 180) / Math.PI;
+        while (deg > 180) deg -= 360;
+        while (deg < -180) deg += 360;
+        return deg;
+      };
+
+      if (gesture.kind === 'pinch') {
+        const pts = Array.from(textPointersRef.current.values());
+        if (pts.length < 2) return;
+        const dx = pts[1].x - pts[0].x;
+        const dy = pts[1].y - pts[0].y;
+        const curDist = Math.max(12, Math.hypot(dx, dy));
+        const curAngle = Math.atan2(dy, dx);
+        const curMid = {
+          x: (pts[0].x + pts[1].x) * 0.5,
+          y: (pts[0].y + pts[1].y) * 0.5,
+        };
+        const scaleRatio = curDist / gesture.startDist;
+        const nextFontSize = Math.max(
+          TEXT_LIMITS.minFontSize,
+          Math.min(TEXT_LIMITS.maxFontSize, gesture.origFontSize * scaleRatio)
+        );
+        const nextRotation = gesture.origRotation + unwrapDeltaDeg(curAngle - gesture.startAngleRad);
+        const uv0 = overlayPxToSourceUv(gesture.startMidPx.x, gesture.startMidPx.y, gesture.tx);
+        const uv1 = overlayPxToSourceUv(curMid.x, curMid.y, gesture.tx);
+        const nextX = Math.max(-0.25, Math.min(1.25, gesture.origX + (uv1.u - uv0.u)));
+        const nextY = Math.max(-0.25, Math.min(1.25, gesture.origY + (uv1.v - uv0.v)));
+
+        patchTextLayer(
+          gesture.layerId,
+          { fontSize: nextFontSize, rotation: nextRotation, x: nextX, y: nextY },
+          false
+        );
+        return;
+      }
+
+      if (gesture.kind === 'corner') {
+        const curDist = Math.max(
+          12,
+          Math.hypot(px - gesture.centerPx.x, py - gesture.centerPx.y)
+        );
+        const curAngle = Math.atan2(py - gesture.centerPx.y, px - gesture.centerPx.x);
+        if (Math.abs(curDist - gesture.startDist) > 2 || Math.abs(curAngle - gesture.startAngleRad) > 0.015) {
+          gesture.moved = true;
+        }
+        const scaleRatio = curDist / gesture.startDist;
+        const nextFontSize = Math.max(
+          TEXT_LIMITS.minFontSize,
+          Math.min(TEXT_LIMITS.maxFontSize, gesture.origFontSize * scaleRatio)
+        );
+        const nextRotation = gesture.origRotation + unwrapDeltaDeg(curAngle - gesture.startAngleRad);
+        patchTextLayer(
+          gesture.layerId,
+          { fontSize: nextFontSize, rotation: nextRotation },
+          false
+        );
+        return;
+      }
+
+      if (gesture.kind === 'move') {
+        if (Math.hypot(px - gesture.startPx.x, py - gesture.startPx.y) > 4) {
+          gesture.moved = true;
+        }
+        if (!gesture.moved) return;
+        const dispRect = getDisplayedCanvasRect();
+        const tx = buildMaskTransformContext(
+          getSourceWidth(img),
+          getSourceHeight(img),
+          dispRect,
+          editStateRef.current,
+          true
+        );
+        if (!tx) return;
+        const curUv = overlayPxToSourceUv(px, py, tx);
+        const nextX = Math.max(-0.25, Math.min(1.25, gesture.origX + (curUv.u - gesture.startUv.u)));
+        const nextY = Math.max(-0.25, Math.min(1.25, gesture.origY + (curUv.v - gesture.startUv.v)));
+        patchTextLayer(gesture.layerId, { x: nextX, y: nextY }, false);
+      }
+    },
+    [getDisplayedCanvasRect, patchTextLayer]
+  );
+
+  const onTextPointerUp = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      textPointersRef.current.delete(e.pointerId);
+      const gesture = textGestureRef.current;
+      if (!gesture) return;
+
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+
+      if (gesture.kind === 'pinch') {
+        if (textPointersRef.current.size === 0) {
+          textGestureRef.current = null;
+        }
+        return;
+      }
+
+      textGestureRef.current = null;
+
+      if (gesture.moved) {
+        return;
+      }
+
+      // Clean tap (no drag): open keyboard editor on tapping selected text, placeholder, or double-tapping
+      if (gesture.kind === 'move') {
+        const now = Date.now();
+        const isDoubleTap =
+          lastTextTapRef.current.layerId === gesture.layerId &&
+          now - lastTextTapRef.current.time < 340;
+        lastTextTapRef.current = { time: now, layerId: gesture.layerId };
+        const tappedLayer = (editStateRef.current.textLayers || []).find(
+          (l) => l.id === gesture.layerId
+        );
+        if (
+          tappedLayer &&
+          (gesture.wasAlreadySelected || isDoubleTap || tappedLayer.text === 'Tap to edit')
+        ) {
+          openTextEditorForLayer(tappedLayer.id);
+        }
+      }
+    },
+    [openTextEditorForLayer]
   );
 
   // ---- Crop pointer drag handling ----
@@ -3260,6 +5184,11 @@ export const App: React.FC = () => {
           now - last.time < 320 &&
           Math.hypot(e.clientX - last.x, e.clientY - last.y) < 32
         ) {
+          if (stageTapTimerRef.current !== null) {
+            window.clearTimeout(stageTapTimerRef.current);
+            stageTapTimerRef.current = null;
+          }
+          stageTapDownRef.current = null;
           lastStageTapRef.current = { time: 0, x: 0, y: 0 };
           const { fitScale, wrapW, wrapH } = getZoomFitAndFillScales();
           const curScale = getEffectiveZoomScale();
@@ -3275,6 +5204,20 @@ export const App: React.FC = () => {
         }
         lastStageTapRef.current = { time: now, x: e.clientX, y: e.clientY };
 
+        const targetEl = e.target as HTMLElement | null;
+        const isCanvasSurfaceTap =
+          targetEl === stageRef.current ||
+          targetEl === canvasWrapperRef.current ||
+          targetEl === editorCanvasRef.current ||
+          targetEl === originalCompareImgRef.current;
+        stageTapDownRef.current = {
+          pointerId: e.pointerId,
+          x: e.clientX,
+          y: e.clientY,
+          time: now,
+          eligible: isCanvasSurfaceTap,
+        };
+
         if (zoomModeRef.current !== 'fit') {
           panGestureRef.current = {
             pointerId: e.pointerId,
@@ -3285,6 +5228,8 @@ export const App: React.FC = () => {
           };
           canvasWrapperRef.current?.classList.add('is-panning');
         }
+      } else {
+        stageTapDownRef.current = null;
       }
     },
     [getEffectiveZoomScale, getZoomFitAndFillScales, resetZoomToFit, setZoomCustomScale]
@@ -3294,6 +5239,14 @@ export const App: React.FC = () => {
     (e: React.PointerEvent<HTMLElement>) => {
       if (!stagePointersRef.current.has(e.pointerId)) return;
       stagePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (
+        stageTapDownRef.current &&
+        stageTapDownRef.current.pointerId === e.pointerId &&
+        Math.hypot(e.clientX - stageTapDownRef.current.x, e.clientY - stageTapDownRef.current.y) > 8
+      ) {
+        stageTapDownRef.current.eligible = false;
+      }
 
       if (stagePointersRef.current.size === 2 && pinchGestureRef.current) {
         const pts = Array.from(stagePointersRef.current.values());
@@ -3337,6 +5290,29 @@ export const App: React.FC = () => {
           scheduleZoomDetailRender({ delayMs: 40 });
         }
       }
+
+      // On phones, a clean single tap on the photo toggles showing/hiding the editing panel
+      const tap = stageTapDownRef.current;
+      if (
+        tap &&
+        tap.pointerId === e.pointerId &&
+        tap.eligible &&
+        viewportTierRef.current === 'phone' &&
+        !isMaximizedRef.current &&
+        Date.now() - tap.time < 280 &&
+        Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 8
+      ) {
+        stageTapDownRef.current = null;
+        if (stageTapTimerRef.current !== null) {
+          window.clearTimeout(stageTapTimerRef.current);
+        }
+        stageTapTimerRef.current = window.setTimeout(() => {
+          stageTapTimerRef.current = null;
+          setPhonePanelHidden((prev) => !prev);
+        }, 230);
+      } else if (tap && tap.pointerId === e.pointerId) {
+        stageTapDownRef.current = null;
+      }
     },
     [isHighDetailTileNeeded, scheduleZoomDetailRender]
   );
@@ -3360,29 +5336,34 @@ export const App: React.FC = () => {
   // ---- Copy & Paste Edits ----
   const handleConfirmCopyEdits = useCallback(
     (groups: CopyGroupKey[]) => {
+      commitAllDirtyPendingTools({ silent: true, clearOverlay: false });
       const payload = buildCopyEditsPayload(editStateRef.current, groups);
       setCopiedEdits(payload);
       setCopyEditsOpen(false);
       showToast(`Copied ${groups.length} edit group${groups.length === 1 ? '' : 's'}`, 1800);
     },
-    [showToast]
+    [commitAllDirtyPendingTools, showToast]
   );
 
   const handlePasteEditsInEditor = useCallback(() => {
     if (!copiedEdits || !originalImageRef.current) return;
+    commitAllDirtyPendingTools({ silent: true, clearOverlay: false });
     const next = applyCopiedEditsToState(editStateRef.current, copiedEdits);
     editStateRef.current = next;
     setEditState(next);
-    setCropSessionBaseline({
-      crop: { ...next.crop },
-      rotation: next.rotation,
-      straighten: next.straighten,
-    });
+    syncPendingBaselinesFromState(next);
     setEditorMenuOpen(false);
     renderPreviewNow(false);
     commitHistoryStep('Paste edits', next);
     showToast('Edits pasted', 1600);
-  }, [commitHistoryStep, copiedEdits, renderPreviewNow, showToast]);
+  }, [
+    commitAllDirtyPendingTools,
+    commitHistoryStep,
+    copiedEdits,
+    renderPreviewNow,
+    showToast,
+    syncPendingBaselinesFromState,
+  ]);
 
   // ---- Reset All Adjustments ----
   const handleResetAll = useCallback(() => {
@@ -3395,15 +5376,196 @@ export const App: React.FC = () => {
     setSelectedMaskId(null);
     selectedSpotIndexRef.current = -1;
     setSelectedSpotIndex(-1);
-    setCropSessionBaseline({
-      crop: { ...next.crop },
-      rotation: next.rotation,
-      straighten: next.straighten,
-    });
+    selectedTextIdRef.current = null;
+    setSelectedTextId(null);
+    showTextRef.current = true;
+    setShowText(true);
+    activeOverlayToolRef.current = null;
+    setActiveOverlayTool(null);
+    syncPendingBaselinesFromState(next);
     renderPreviewNow(false);
     commitHistoryStep('Reset all edits', next);
     showToast('All edits reset', 1500);
-  }, [commitHistoryStep, renderPreviewNow, showToast]);
+  }, [commitHistoryStep, renderPreviewNow, showToast, syncPendingBaselinesFromState]);
+
+  // Desktop keyboard shortcuts (Undo, Redo, Hold '\' for Before/After, Tab hide/show panels, 0-5 star rating)
+  useEffect(() => {
+    const isAnyModalOpen =
+      settingsOpen ||
+      copyEditsOpen ||
+      savePresetOpen ||
+      confirmModal.open ||
+      textEditModal.open ||
+      albumNameModal.open ||
+      snapshotNameModal.open ||
+      addToAlbumOpen ||
+      batchExportModal.open ||
+      batchEditsModal.open ||
+      backupProgressModal.open ||
+      Boolean(backupSavePrompt) ||
+      psdWarning.open ||
+      rawWarning.open ||
+      onboardingOpen;
+
+    const isTextEntryFocused = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) {
+        return true;
+      }
+      if (target instanceof HTMLInputElement) {
+        return !['range', 'button', 'checkbox', 'radio', 'color', 'submit'].includes(target.type);
+      }
+      return target.isContentEditable;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (activeView !== 'editor' || isAnyModalOpen || isTextEntryFocused(e.target)) return;
+      const mod = e.ctrlKey || e.metaKey;
+      const keyLower = e.key.toLowerCase();
+
+      if (mod && !e.altKey && keyLower === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+
+      if (mod && !e.altKey && !e.shiftKey && keyLower === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+
+      if (mod || e.altKey) return;
+
+      if (e.key === '\\') {
+        e.preventDefault();
+        if (!e.repeat && originalImageRef.current && !isComparingOriginalRef.current) {
+          isComparingOriginalRef.current = true;
+          setIsComparingOriginal(true);
+          renderPreviewNow(false);
+        }
+        return;
+      }
+
+      if (e.key === 'Tab' && !e.shiftKey) {
+        e.preventDefault();
+        handleToggleMaximize();
+        return;
+      }
+
+      if (e.key === 'Enter' && !e.shiftKey) {
+        if (
+          e.target instanceof HTMLButtonElement ||
+          e.target instanceof HTMLAnchorElement
+        ) {
+          return;
+        }
+        e.preventDefault();
+        if (activeOverlayToolRef.current) {
+          handleApplyToolSession(activeOverlayToolRef.current);
+        } else if (viewportTierRef.current === 'phone') {
+          if (phoneSheetStateRef.current !== 'collapsed') {
+            handleApplyToolSession(activeTabRef.current);
+          }
+        } else {
+          const focused = focusedDesktopToolRef.current;
+          if (desktopOpenSectionsRef.current[focused]) {
+            handleApplyToolSession(focused);
+          }
+        }
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (isMaximizedRef.current) {
+          e.preventDefault();
+          setIsMaximized(false);
+          return;
+        }
+        if (isWbEyedropperActiveRef.current) {
+          e.preventDefault();
+          setIsWbEyedropperActive(false);
+          if (wbLoupeRef.current) wbLoupeRef.current.classList.add('is-hidden');
+          return;
+        }
+        if (activeOverlayToolRef.current) {
+          e.preventDefault();
+          handleCancelPendingToolSession(activeOverlayToolRef.current);
+          return;
+        }
+        if (viewportTierRef.current === 'phone' && phoneSheetStateRef.current !== 'collapsed') {
+          e.preventDefault();
+          phoneSheetStateRef.current = 'collapsed';
+          setPhoneSheetState('collapsed');
+          return;
+        }
+        const focused = focusedDesktopToolRef.current;
+        if (viewportTierRef.current !== 'phone' && desktopOpenSectionsRef.current[focused]) {
+          e.preventDefault();
+          const next = { ...desktopOpenSectionsRef.current, [focused]: false };
+          desktopOpenSectionsRef.current = next;
+          setDesktopOpenSections(next);
+          return;
+        }
+        return;
+      }
+
+      if (!e.shiftKey && e.key >= '0' && e.key <= '5') {
+        e.preventDefault();
+        void handleSetActivePhotoRating(Number(e.key), { directSet: true });
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === '\\' && isComparingOriginalRef.current) {
+        isComparingOriginalRef.current = false;
+        setIsComparingOriginal(false);
+        renderPreviewNow(false);
+      }
+    };
+
+    const onBlur = () => {
+      if (isComparingOriginalRef.current) {
+        isComparingOriginalRef.current = false;
+        setIsComparingOriginal(false);
+        renderPreviewNow(false);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [
+    activeView,
+    addToAlbumOpen,
+    albumNameModal.open,
+    backupProgressModal.open,
+    backupSavePrompt,
+    batchEditsModal.open,
+    batchExportModal.open,
+    confirmModal.open,
+    copyEditsOpen,
+    handleApplyToolSession,
+    handleCancelPendingToolSession,
+    handleRedo,
+    handleSetActivePhotoRating,
+    handleToggleMaximize,
+    handleUndo,
+    onboardingOpen,
+    psdWarning.open,
+    rawWarning.open,
+    renderPreviewNow,
+    savePresetOpen,
+    settingsOpen,
+    snapshotNameModal.open,
+    textEditModal.open,
+  ]);
 
   // ---- Single Photo Export ----
   const handleExportSinglePhoto = useCallback(async () => {
@@ -3415,9 +5577,7 @@ export const App: React.FC = () => {
     if (isWbEyedropperActiveRef.current) {
       setIsWbEyedropperActive(false);
     }
-    if (activeTabRef.current === 'crop' && !areCropBaselinesEqual(cropSessionBaselineRef.current, editStateRef.current)) {
-      applyCropChanges({ silent: true });
-    }
+    commitAllDirtyPendingTools({ silent: true, clearOverlay: false });
 
     let requestedFormat: ExportFormat = settings.exportFormat || 'jpeg';
     let forcePsdSafeScale = false;
@@ -3475,7 +5635,7 @@ export const App: React.FC = () => {
       showErrorToast('Export failed', err);
     }
   }, [
-    applyCropChanges,
+    commitAllDirtyPendingTools,
     getEngine,
     getOffscreenCanvases,
     openPsdWarningDialog,
@@ -3521,7 +5681,11 @@ export const App: React.FC = () => {
         try {
           const fullRecord = await storageDb.getPhoto(summary.id);
           if (!fullRecord || !fullRecord.originalBlob) {
-            throw new Error('Original photo missing');
+            throw new Error(
+              fullRecord?.cloudOnly
+                ? 'In cloud — open or restore original first'
+                : 'Original photo missing'
+            );
           }
           const nextState =
             mode === 'paste' && copiedEdits
@@ -3559,6 +5723,10 @@ export const App: React.FC = () => {
                 detailRadiusScale: Math.max(0.08, Math.max(tw, th) / Math.max(1, previewRef)),
               });
               renderTransformedFrame(adj, tw, th, outC, outCtx, true, nextState);
+              if (Array.isArray(nextState.textLayers) && nextState.textLayers.length > 0) {
+                await ensureBundledFontsLoaded(nextState.textLayers);
+                drawTextLayersOnFramedCanvas(outC, outCtx, tw, th, nextState, true);
+              }
               thumbBlob = await createThumbnailBlob(outC, LIBRARY_THUMB_SIZE);
             }
             baseC.width = 0;
@@ -3588,6 +5756,7 @@ export const App: React.FC = () => {
       }
 
       await refreshLibrary();
+      if (updatedCount > 0) scheduleCloudSync(3000);
       setBatchEditsModal((prev) => ({
         ...prev,
         step: 'summary',
@@ -3600,7 +5769,7 @@ export const App: React.FC = () => {
         failedItems: failed,
       }));
     },
-    [copiedEdits, getEngine, rebuildPhotoThumbUrl, refreshLibrary]
+    [copiedEdits, getEngine, rebuildPhotoThumbUrl, refreshLibrary, scheduleCloudSync]
   );
 
   const handleStartBatchExport = useCallback(async () => {
@@ -3640,7 +5809,11 @@ export const App: React.FC = () => {
       try {
         const fullRecord = await storageDb.getPhoto(summary.id);
         if (!fullRecord || !fullRecord.originalBlob) {
-          throw new Error('Original photo file missing');
+          throw new Error(
+            fullRecord?.cloudOnly
+              ? 'In cloud — restore original first'
+              : 'Original photo file missing'
+          );
         }
         const st = mergeWithDefaultEditState(fullRecord.editState);
         const res = await renderRecordToExportBlob({
@@ -3816,7 +5989,11 @@ export const App: React.FC = () => {
         try {
           const fullRecord = await storageDb.getPhoto(summary.id);
           if (!fullRecord || !fullRecord.originalBlob) {
-            throw new Error('Original photo file is missing');
+            throw new Error(
+              fullRecord?.cloudOnly
+                ? 'Stored in cloud — restore original first'
+                : 'Original photo file is missing'
+            );
           }
           const safeLeaf = sanitizeZipLeafFilename(fullRecord.name || displayName, i + 1);
           const rawEntryPath = `photos/${String(i + 1).padStart(4, '0')}_${safeLeaf}`;
@@ -4108,6 +6285,7 @@ export const App: React.FC = () => {
         const savedInfo = saveLastBackupInfo('restore');
         setLastBackupInfo(savedInfo);
         await refreshLibrary();
+        scheduleCloudSync(3000);
 
         setBackupProgressModal((prev) => ({
           ...prev,
@@ -4130,7 +6308,7 @@ export const App: React.FC = () => {
         backupCancelledRef.current = false;
       }
     },
-    [getEngine, previewRefEdge, refreshLibrary, settings, showErrorToast, userPresets]
+    [getEngine, previewRefEdge, refreshLibrary, scheduleCloudSync, settings, showErrorToast, userPresets]
   );
 
   const backupReminder = useMemo(
@@ -4144,6 +6322,10 @@ export const App: React.FC = () => {
   const selectedPhotosList = useMemo(
     () => allPhotos.filter((p) => selectedPhotoIds.has(p.id)),
     [allPhotos, selectedPhotoIds]
+  );
+  const cloudOnlyCount = useMemo(
+    () => allPhotos.reduce((acc, p) => (p.cloudOnly ? acc + 1 : acc), 0),
+    [allPhotos]
   );
 
   return (
@@ -4181,6 +6363,13 @@ export const App: React.FC = () => {
         hasCopiedEdits={Boolean(copiedEdits)}
         backupReminderVisible={backupReminder.show}
         backupReminderText={backupReminder.text}
+        cloudConnected={cloudConnected}
+        cloudAuthStatus={cloudAuthStatus}
+        cloudOnlyCount={cloudOnlyCount}
+        cloudTransferProgress={cloudTransferProgress}
+        cloudRestoringAll={cloudRestoringAll}
+        onCloudReconnect={() => void handleGoogleReconnect()}
+        onRestoreAllFromCloud={() => void handleRestoreAllFromCloud()}
         onOpenEditor={handleOpenEditor}
         onToggleSelectMode={(enabled) => {
           setIsSelectMode(enabled);
@@ -4217,6 +6406,7 @@ export const App: React.FC = () => {
               await storageDb.deleteAlbum(album.id);
               if (activeAlbumId === album.id) setActiveAlbumId(null);
               await refreshLibrary();
+              scheduleCloudSync(3000);
               showToast(`Deleted album "${album.name}"`);
             },
           });
@@ -4251,6 +6441,7 @@ export const App: React.FC = () => {
             isDanger: true,
             onConfirm: async () => {
               await storageDb.deletePhoto(photo.id);
+              appendCloudDeletedEntry(photo.id);
               if (activePhotoMetaRef.current?.id === photo.id) {
                 activePhotoMetaRef.current = null;
                 setActivePhotoMeta(null);
@@ -4260,6 +6451,7 @@ export const App: React.FC = () => {
                 }
               }
               await refreshLibrary();
+              scheduleCloudSync(3000);
               showToast('Photo removed');
             },
           });
@@ -4294,6 +6486,7 @@ export const App: React.FC = () => {
           );
           setSelectedPhotoIds(new Set());
           await refreshLibrary();
+          scheduleCloudSync(3000);
           showToast('Removed from album');
         }}
         onBatchExport={() => {
@@ -4311,454 +6504,296 @@ export const App: React.FC = () => {
         }}
       />
 
-      <EditorView
-        visible={activeView === 'editor'}
-        hasPhoto={hasPhoto}
-        hasEdits={hasEdits}
-        canUndo={historyIndex > 0}
-        canRedo={historyIndex >= 0 && historyIndex < historyStack.length - 1}
-        hasCopiedEdits={Boolean(copiedEdits)}
-        menuOpen={editorMenuOpen}
-        isComparingOriginal={isComparingOriginal}
-        isShowingOriginalImg={isShowingOriginalImg}
-        originalFileUrl={originalFileUrl}
-        rawPreviewOnly={Boolean(activePhotoMeta?.rawPreviewOnly)}
-        rawProgressVisible={rawProgress.visible}
-        rawProgressText={rawProgress.text}
-        rawProgressPct={rawProgress.pct}
-        isWbEyedropperActive={isWbEyedropperActive}
-        dimensionsLabel={dimensionsLabel}
-        autosaveVisible={autosaveVisible}
-        activeTab={activeTab}
-        showHistogram={settings.showHistogram}
-        histogramCollapsed={histogramCollapsed}
-        hasShadowClipping={hasShadowClipping}
-        hasHighlightClipping={hasHighlightClipping}
-        showShadowClipping={showShadowClipping}
-        showHighlightClipping={showHighlightClipping}
-        zoomControlVisible={hasPhoto && !isWbEyedropperActive}
-        zoomMode={zoomMode}
-        zoomPct={zoomPct}
-        zoomIndicatorLabel={zoomIndicatorLabel}
-        zoomPopoverOpen={zoomPopoverOpen}
-        stageRef={stageRef}
-        canvasWrapperRef={canvasWrapperRef}
-        editorCanvasRef={editorCanvasRef}
-        zoomDetailCanvasRef={zoomDetailCanvasRef}
-        originalCompareImgRef={originalCompareImgRef}
-        cropOverlayRef={cropOverlayRef}
-        cropShadeBoxRef={cropShadeBoxRef}
-        cropBoxRef={cropBoxRef}
-        clippingOverlayRef={clippingOverlayRef}
-        maskOverlayRef={maskOverlayRef}
-        spotOverlayRef={spotOverlayRef}
-        wbPickerOverlayRef={wbPickerOverlayRef}
-        wbLoupeRef={wbLoupeRef}
-        histogramCanvasRef={histogramCanvasRef}
-        onBackToLibrary={() => void handleBackToLibrary()}
-        onUndo={handleUndo}
-        onRedo={handleRedo}
-        onToggleMenu={() => {
-          setZoomPopoverOpen(false);
-          setEditorMenuOpen((o) => !o);
-        }}
-        onCopyEdits={() => {
-          setEditorMenuOpen(false);
-          setCopyEditsOpen(true);
-        }}
-        onPasteEdits={handlePasteEditsInEditor}
-        onImportNewPhoto={() => {
-          setEditorMenuOpen(false);
-          triggerImportPicker();
-        }}
-        onOpenSettings={() => {
-          setEditorMenuOpen(false);
-          setSettingsOpen(true);
-        }}
-        onExport={() => void handleExportSinglePhoto()}
-        onCancelWbEyedropper={() => {
-          setIsWbEyedropperActive(false);
-          if (wbLoupeRef.current) wbLoupeRef.current.classList.add('is-hidden');
-        }}
-        onToggleZoomPopover={() => {
-          setEditorMenuOpen(false);
-          setZoomPopoverOpen((o) => !o);
-        }}
-        onZoomSliderChange={(pct) => setZoomCustomScale(pct / 100, { fromSlider: true })}
-        onApplyCustomZoomPct={(pct) => setZoomCustomScale(pct / 100)}
-        onSelectZoomPreset={(preset) => {
-          if (preset === 'fit') resetZoomToFit();
-          else if (preset === 'fill') {
-            if (!originalImageRef.current) return;
-            const { fillScale } = getZoomFitAndFillScales();
-            zoomModeRef.current = 'fill';
-            zoomScaleRef.current = fillScale;
-            zoomPanRef.current = { x: 0, y: 0 };
-            applyZoomTransform();
-            syncZoomIndicatorState();
-            scheduleZoomDetailRender({ delayMs: 40 });
-          } else if (preset === '100') {
-            setZoomCustomScale(1.0);
-          } else {
-            setZoomCustomScale(2.0);
-          }
-        }}
-        onStagePointerDown={onStagePointerDown}
-        onStagePointerMove={onStagePointerMove}
-        onStagePointerUp={onStagePointerUp}
-        onStageWheel={onStageWheel}
-        onCropPointerDown={onCropPointerDown}
-        onMaskPointerDown={onMaskPointerDown}
-        onMaskPointerMove={onMaskPointerMove}
-        onMaskPointerUp={onMaskPointerUp}
-        onMaskPointerLeave={() => {
-          brushCursorRef.current = null;
-          updateMaskOverlayLayout();
-        }}
-        onSpotPointerDown={handleAddOrDragSpot}
-        onSpotPointerMove={onSpotPointerMove}
-        onSpotPointerUp={onSpotPointerUp}
-        onWbPointerDown={(e) => {
-          e.stopPropagation();
-          wbPointerIdRef.current = e.pointerId;
-          try {
-            e.currentTarget.setPointerCapture(e.pointerId);
-          } catch {
-            // ignore
-          }
-          sampleWbNeutralAtClient(e.clientX, e.clientY, false);
-        }}
-        onWbPointerMove={(e) => {
-          if (wbPointerIdRef.current !== e.pointerId) return;
-          sampleWbNeutralAtClient(e.clientX, e.clientY, false);
-        }}
-        onWbPointerUp={(e) => {
-          if (wbPointerIdRef.current !== e.pointerId) return;
-          wbPointerIdRef.current = null;
-          sampleWbNeutralAtClient(e.clientX, e.clientY, true);
-        }}
-        onWbPointerCancel={() => {
-          wbPointerIdRef.current = null;
-          if (wbLoupeRef.current) wbLoupeRef.current.classList.add('is-hidden');
-        }}
-        onCompareStart={() => {
-          if (!hasPhoto) return;
-          isComparingOriginalRef.current = true;
-          setIsComparingOriginal(true);
-          renderPreviewNow(false);
-        }}
-        onCompareEnd={() => {
-          if (!isComparingOriginalRef.current) return;
-          isComparingOriginalRef.current = false;
-          setIsComparingOriginal(false);
-          renderPreviewNow(false);
-        }}
-        onToggleShowOriginal={() => {
-          if (!hasPhoto) return;
-          const next = !isShowingOriginalImgRef.current;
-          isShowingOriginalImgRef.current = next;
-          setIsShowingOriginalImg(next);
-          if (next) {
-            clearZoomDetailTile();
-            if (cropOverlayRef.current) cropOverlayRef.current.classList.add('is-hidden');
-            if (clippingOverlayRef.current) clippingOverlayRef.current.classList.add('is-hidden');
-            if (maskOverlayRef.current) maskOverlayRef.current.classList.add('is-hidden');
-            if (spotOverlayRef.current) spotOverlayRef.current.classList.add('is-hidden');
-          } else {
-            requestAnimationFrame(() => renderPreviewNow(false));
-          }
-        }}
-        onResetAll={handleResetAll}
-        onToggleHistogramCollapse={() => setHistogramCollapsed((c) => !c)}
-        onToggleShadowClipping={() => {
-          const next = !showShadowClippingRef.current;
-          showShadowClippingRef.current = next;
-          setShowShadowClipping(next);
-          refreshHistogramAndClipping(true);
-        }}
-        onToggleHighlightClipping={() => {
-          const next = !showHighlightClippingRef.current;
-          showHighlightClippingRef.current = next;
-          setShowHighlightClipping(next);
-          refreshHistogramAndClipping(true);
-        }}
-        onSelectTab={handleSelectTab}
-      >
-        <LightPanel
-          active={activeTab === 'light'}
-          disabled={!hasPhoto}
-          editState={editState}
-          onAutoTone={handleAutoTone}
-          onSliderInput={handleScalarInput}
-          onSliderCommit={handleScalarCommit}
-          onSliderReset={handleScalarReset}
-        />
+      {(() => {
+        const isPhoneTier = viewportTier === 'phone';
+        const showDesktopOrTablet = !isPhoneTier;
 
-        <ColorPanel
-          active={activeTab === 'color'}
-          disabled={!hasPhoto}
-          editState={editState}
-          isWbEyedropperActive={isWbEyedropperActive}
-          onSelectWbPreset={handleSelectWbPreset}
-          onToggleWbEyedropper={() => {
-            setIsWbEyedropperActive((prev) => {
-              const next = !prev;
-              if (!next && wbLoupeRef.current) wbLoupeRef.current.classList.add('is-hidden');
-              return next;
-            });
-          }}
-          onSliderInput={handleScalarInput}
-          onSliderCommit={handleScalarCommit}
-          onSliderReset={handleScalarReset}
-        />
+        const sharedLightNode = (
+          <LightPanel
+            active={showDesktopOrTablet || activeTab === 'light'}
+            disabled={!hasPhoto}
+            editState={editState}
+            onAutoTone={handleAutoTone}
+            onSliderInput={handleScalarInput}
+            onSliderCommit={handleScalarCommit}
+            onSliderReset={handleScalarReset}
+          />
+        );
 
-        <DetailPanel
-          active={activeTab === 'detail'}
-          disabled={!hasPhoto}
-          editState={editState}
-          onSliderInput={handleScalarInput}
-          onSliderCommit={handleScalarCommit}
-          onSliderReset={handleScalarReset}
-        />
+        const sharedColorNode = (
+          <ColorPanel
+            active={showDesktopOrTablet || activeTab === 'color'}
+            disabled={!hasPhoto}
+            editState={editState}
+            isWbEyedropperActive={isWbEyedropperActive}
+            onSelectWbPreset={handleSelectWbPreset}
+            onToggleWbEyedropper={() => {
+              setIsWbEyedropperActive((prev) => {
+                const next = !prev;
+                if (!next && wbLoupeRef.current) wbLoupeRef.current.classList.add('is-hidden');
+                return next;
+              });
+            }}
+            onSliderInput={handleScalarInput}
+            onSliderCommit={handleScalarCommit}
+            onSliderReset={handleScalarReset}
+          />
+        );
 
-        <EffectsPanel
-          active={activeTab === 'effects'}
-          disabled={!hasPhoto}
-          editState={editState}
-          onSliderInput={handleScalarInput}
-          onSliderCommit={handleScalarCommit}
-          onSliderReset={handleScalarReset}
-        />
+        const sharedDetailNode = (
+          <DetailPanel
+            active={showDesktopOrTablet || activeTab === 'detail'}
+            disabled={!hasPhoto}
+            editState={editState}
+            onSliderInput={handleScalarInput}
+            onSliderCommit={handleScalarCommit}
+            onSliderReset={handleScalarReset}
+          />
+        );
 
-        <GradingPanel
-          active={activeTab === 'grading'}
-          disabled={!hasPhoto}
-          grading={editState.grading}
-          onWheelChange={handleGradingWheelChange}
-          onWheelCommit={(zone) => {
-            renderPreviewNow(false);
-            commitHistoryStep(`Grading ${zone}`, editStateRef.current);
-          }}
-          onResetWheel={handleGradingResetWheel}
-          onLumInput={handleGradingLumInput}
-          onLumCommit={(zone) => {
-            renderPreviewNow(false);
-            commitHistoryStep(`Grading ${zone}`, editStateRef.current);
-          }}
-          onLumReset={(zone) => {
-            const cur = editStateRef.current.grading;
-            const next: EditState = {
-              ...editStateRef.current,
-              grading: { ...cur, [zone]: { ...cur[zone], lum: 0 } },
-            };
-            editStateRef.current = next;
-            setEditState(next);
-            renderPreviewNow(false);
-            commitHistoryStep(`Reset Grading ${zone}`, next);
-          }}
-          onGlobalInput={(prop, val) => {
-            const next: EditState = {
-              ...editStateRef.current,
-              grading: { ...editStateRef.current.grading, [prop]: val },
-            };
-            editStateRef.current = next;
-            setEditState(next);
-            schedulePreviewRender(true);
-          }}
-          onGlobalCommit={(prop) => {
-            renderPreviewNow(false);
-            commitHistoryStep(`Grading ${prop}`, editStateRef.current);
-          }}
-          onGlobalReset={(prop) => {
-            const def = prop === 'blending' ? 50 : 0;
-            const next: EditState = {
-              ...editStateRef.current,
-              grading: { ...editStateRef.current.grading, [prop]: def },
-            };
-            editStateRef.current = next;
-            setEditState(next);
-            renderPreviewNow(false);
-            commitHistoryStep(`Reset Grading ${prop}`, next);
-          }}
-        />
+        const sharedEffectsNode = (
+          <EffectsPanel
+            active={showDesktopOrTablet || activeTab === 'effects'}
+            disabled={!hasPhoto}
+            editState={editState}
+            onSliderInput={handleScalarInput}
+            onSliderCommit={handleScalarCommit}
+            onSliderReset={handleScalarReset}
+          />
+        );
 
-        <HslPanel
-          active={activeTab === 'hsl'}
-          disabled={!hasPhoto}
-          hsl={editState.hsl}
-          selectedColor={selectedHslColor}
-          onSelectColor={setSelectedHslColor}
-          onSliderInput={handleHslInput}
-          onSliderCommit={() => {
-            renderPreviewNow(false);
-            commitHistoryStep(undefined, editStateRef.current);
-          }}
-          onSliderReset={handleHslReset}
-        />
-
-        <CurvePanel
-          active={activeTab === 'curve'}
-          disabled={!hasPhoto}
-          curve={editState.curve}
-          activeChannel={activeCurveChannel}
-          onSelectChannel={setActiveCurveChannel}
-          onResetChannel={handleResetCurveChannel}
-          onCurveChange={handleCurveChange}
-        />
-
-        <MasksPanel
-          active={activeTab === 'masks'}
-          disabled={!hasPhoto}
-          masks={editState.masks}
-          selectedMaskId={selectedMaskId}
-          showMaskOverlay={showMaskOverlay}
-          brushEraseMode={brushEraseMode}
-          onAddMask={handleAddMask}
-          onSelectMask={(id) => {
-            selectedMaskIdRef.current = id;
-            setSelectedMaskId(id);
-            updateMaskOverlayLayout();
-          }}
-          onDeleteMask={handleDeleteMask}
-          onToggleShowMask={() => {
-            const next = !showMaskOverlayRef.current;
-            showMaskOverlayRef.current = next;
-            setShowMaskOverlay(next);
-            renderPreviewNow(false);
-          }}
-          onToggleInvertRadial={() =>
-            updateSelectedMask(
-              (m) => (m.type === 'radial' ? { ...m, invert: !m.invert } : m),
-              true
-            )
-          }
-          onToggleBrushErase={() => {
-            const next = !brushEraseModeRef.current;
-            brushEraseModeRef.current = next;
-            setBrushEraseMode(next);
-            updateMaskOverlayLayout();
-          }}
-          onBrushPropInput={(prop, value) =>
-            updateSelectedMask((m) => (m.type === 'brush' ? { ...m, [prop]: value } : m), false)
-          }
-          onBrushPropCommit={() => {
-            renderPreviewNow(false);
-            commitHistoryStep(undefined, editStateRef.current);
-          }}
-          onBrushPropReset={(prop) => {
-            const def = prop === 'brushSize' ? 35 : prop === 'feather' ? 50 : 80;
-            updateSelectedMask((m) => (m.type === 'brush' ? { ...m, [prop]: def } : m), true);
-          }}
-          onMaskPropInput={(prop, value) =>
-            updateSelectedMask((m) => ({ ...m, [prop]: value } as MaskItem), false)
-          }
-          onMaskPropCommit={() => {
-            renderPreviewNow(false);
-            commitHistoryStep(undefined, editStateRef.current);
-          }}
-          onMaskPropReset={(prop) => {
-            const def = prop === 'feather' ? 50 : 0;
-            updateSelectedMask((m) => ({ ...m, [prop]: def } as MaskItem), true);
-          }}
-        />
-
-        <SpotPanel
-          active={activeTab === 'spot'}
-          disabled={!hasPhoto}
-          spots={editState.spots}
-          selectedSpotIndex={selectedSpotIndex}
-          spotDefaultMode={spotDefaultMode}
-          spotDefaultSize={spotDefaultSize}
-          spotDefaultOpacity={spotDefaultOpacity}
-          showSpotsOverlay={showSpotsOverlay}
-          onSetMode={(mode) => {
-            setSpotDefaultMode(mode);
-            const idx = selectedSpotIndexRef.current;
-            if (idx >= 0 && idx < editStateRef.current.spots.length) {
-              const nextSpots = editStateRef.current.spots.map((s, i) =>
-                i === idx ? { ...s, mode } : s
-              );
-              const next = { ...editStateRef.current, spots: nextSpots };
+        const sharedGradingNode = (
+          <GradingPanel
+            active={showDesktopOrTablet || activeTab === 'grading'}
+            disabled={!hasPhoto}
+            grading={editState.grading}
+            onWheelChange={handleGradingWheelChange}
+            onWheelCommit={(zone) => {
+              renderPreviewNow(false);
+              commitHistoryStep(`Grading ${zone}`, editStateRef.current);
+            }}
+            onResetWheel={handleGradingResetWheel}
+            onLumInput={handleGradingLumInput}
+            onLumCommit={(zone) => {
+              renderPreviewNow(false);
+              commitHistoryStep(`Grading ${zone}`, editStateRef.current);
+            }}
+            onLumReset={(zone) => {
+              const cur = editStateRef.current.grading;
+              const next: EditState = {
+                ...editStateRef.current,
+                grading: { ...cur, [zone]: { ...cur[zone], lum: 0 } },
+              };
               editStateRef.current = next;
               setEditState(next);
               renderPreviewNow(false);
-              commitHistoryStep(undefined, next);
-            }
-          }}
-          onToggleShowSpots={() => {
-            const next = !showSpotsOverlayRef.current;
-            showSpotsOverlayRef.current = next;
-            setShowSpotsOverlay(next);
-            updateSpotOverlayLayout();
-          }}
-          onDeleteSpot={() => {
-            const idx = selectedSpotIndexRef.current;
-            if (idx < 0 || idx >= editStateRef.current.spots.length) return;
-            const nextSpots = editStateRef.current.spots.filter((_, i) => i !== idx);
-            const next = { ...editStateRef.current, spots: nextSpots };
-            editStateRef.current = next;
-            setEditState(next);
-            const nextIdx = Math.min(idx, nextSpots.length - 1);
-            selectedSpotIndexRef.current = nextIdx;
-            setSelectedSpotIndex(nextIdx);
-            renderPreviewNow(false);
-            commitHistoryStep('Spot deleted', next);
-          }}
-          onSpotPropInput={(prop, val) => {
-            if (prop === 'size') setSpotDefaultSize(val);
-            else setSpotDefaultOpacity(val);
-            const idx = selectedSpotIndexRef.current;
-            if (idx >= 0 && idx < editStateRef.current.spots.length) {
-              const nextSpots = editStateRef.current.spots.map((s, i) => {
-                if (i !== idx) return s;
-                return prop === 'size'
-                  ? { ...s, radius: spotUtils.spotSizeToRadius(val) }
-                  : { ...s, opacity: val };
-              });
-              const next = { ...editStateRef.current, spots: nextSpots };
+              commitHistoryStep(`Reset Grading ${zone}`, next);
+            }}
+            onGlobalInput={(prop, val) => {
+              const next: EditState = {
+                ...editStateRef.current,
+                grading: { ...editStateRef.current.grading, [prop]: val },
+              };
               editStateRef.current = next;
               setEditState(next);
               schedulePreviewRender(true);
-            }
-          }}
-          onSpotPropCommit={() => {
-            renderPreviewNow(false);
-            commitHistoryStep(undefined, editStateRef.current);
-          }}
-          onSpotPropReset={(prop) => {
-            const def = prop === 'size' ? spotUtils.DEFAULT_SPOT_SIZE : 100;
-            if (prop === 'size') setSpotDefaultSize(def);
-            else setSpotDefaultOpacity(def);
-            const idx = selectedSpotIndexRef.current;
-            if (idx >= 0 && idx < editStateRef.current.spots.length) {
-              const nextSpots = editStateRef.current.spots.map((s, i) => {
-                if (i !== idx) return s;
-                return prop === 'size'
-                  ? { ...s, radius: spotUtils.spotSizeToRadius(def) }
-                  : { ...s, opacity: def };
-              });
-              const next = { ...editStateRef.current, spots: nextSpots };
+            }}
+            onGlobalCommit={(prop) => {
+              renderPreviewNow(false);
+              commitHistoryStep(`Grading ${prop}`, editStateRef.current);
+            }}
+            onGlobalReset={(prop) => {
+              const def = prop === 'blending' ? 50 : 0;
+              const next: EditState = {
+                ...editStateRef.current,
+                grading: { ...editStateRef.current.grading, [prop]: def },
+              };
               editStateRef.current = next;
               setEditState(next);
               renderPreviewNow(false);
-              commitHistoryStep(undefined, next);
-            }
-          }}
-        />
+              commitHistoryStep(`Reset Grading ${prop}`, next);
+            }}
+          />
+        );
 
-        <CropPanel
-          active={activeTab === 'crop'}
-          disabled={!hasPhoto}
-          crop={editState.crop}
-          rotation={editState.rotation}
-          straighten={editState.straighten}
-          hasPendingChanges={cropHasPending}
-          onSelectAspect={(aspect: CropAspectKey) => {
+        const sharedHslNode = (
+          <HslPanel
+            active={showDesktopOrTablet || activeTab === 'hsl'}
+            disabled={!hasPhoto}
+            hsl={editState.hsl}
+            selectedColor={selectedHslColor}
+            onSelectColor={setSelectedHslColor}
+            onSliderInput={handleHslInput}
+            onSliderCommit={() => {
+              renderPreviewNow(false);
+              commitHistoryStep(undefined, editStateRef.current);
+            }}
+            onSliderReset={handleHslReset}
+          />
+        );
+
+        const sharedCurveNode = (
+          <CurvePanel
+            active={showDesktopOrTablet || activeTab === 'curve'}
+            disabled={!hasPhoto}
+            curve={editState.curve}
+            activeChannel={activeCurveChannel}
+            onSelectChannel={setActiveCurveChannel}
+            onResetChannel={handleResetCurveChannel}
+            onCurveChange={handleCurveChange}
+          />
+        );
+
+        const sharedMasksNode = (
+          <MasksPanel
+            active={showDesktopOrTablet || activeTab === 'masks'}
+            disabled={!hasPhoto}
+            masks={editState.masks}
+            selectedMaskId={selectedMaskId}
+            showMaskOverlay={showMaskOverlay}
+            brushEraseMode={brushEraseMode}
+            onAddMask={handleAddMask}
+            onSelectMask={(id) => {
+              selectedMaskIdRef.current = id;
+              setSelectedMaskId(id);
+              updateMaskOverlayLayout();
+            }}
+            onDeleteMask={handleDeleteMask}
+            onToggleShowMask={() => {
+              const next = !showMaskOverlayRef.current;
+              showMaskOverlayRef.current = next;
+              setShowMaskOverlay(next);
+              renderPreviewNow(false);
+            }}
+            onToggleInvertRadial={() =>
+              updateSelectedMask(
+                (m) => (m.type === 'radial' ? { ...m, invert: !m.invert } : m),
+                true
+              )
+            }
+            onToggleBrushErase={() => {
+              const next = !brushEraseModeRef.current;
+              brushEraseModeRef.current = next;
+              setBrushEraseMode(next);
+              updateMaskOverlayLayout();
+            }}
+            onBrushPropInput={(prop, value) =>
+              updateSelectedMask((m) => (m.type === 'brush' ? { ...m, [prop]: value } : m), false)
+            }
+            onBrushPropCommit={() => {
+              renderPreviewNow(false);
+            }}
+            onBrushPropReset={(prop) => {
+              const def = prop === 'brushSize' ? 35 : prop === 'feather' ? 50 : 80;
+              updateSelectedMask((m) => (m.type === 'brush' ? { ...m, [prop]: def } : m), true);
+            }}
+            onMaskPropInput={(prop, value) =>
+              updateSelectedMask((m) => ({ ...m, [prop]: value } as MaskItem), false)
+            }
+            onMaskPropCommit={() => {
+              renderPreviewNow(false);
+            }}
+            onMaskPropReset={(prop) => {
+              const def = prop === 'feather' ? 50 : 0;
+              updateSelectedMask((m) => ({ ...m, [prop]: def } as MaskItem), true);
+            }}
+          />
+        );
+
+        const sharedSpotNode = (
+          <SpotPanel
+            active={showDesktopOrTablet || activeTab === 'spot'}
+            disabled={!hasPhoto}
+            spots={editState.spots}
+            selectedSpotIndex={selectedSpotIndex}
+            spotDefaultMode={spotDefaultMode}
+            spotDefaultSize={spotDefaultSize}
+            spotDefaultOpacity={spotDefaultOpacity}
+            showSpotsOverlay={showSpotsOverlay}
+            onSetMode={(mode) => {
+              setSpotDefaultMode(mode);
+              const idx = selectedSpotIndexRef.current;
+              if (idx >= 0 && idx < editStateRef.current.spots.length) {
+                const nextSpots = editStateRef.current.spots.map((s, i) =>
+                  i === idx ? { ...s, mode } : s
+                );
+                const next = { ...editStateRef.current, spots: nextSpots };
+                editStateRef.current = next;
+                setEditState(next);
+                renderPreviewNow(false);
+              }
+            }}
+            onToggleShowSpots={() => {
+              const next = !showSpotsOverlayRef.current;
+              showSpotsOverlayRef.current = next;
+              setShowSpotsOverlay(next);
+              updateSpotOverlayLayout();
+            }}
+            onDeleteSpot={() => {
+              const idx = selectedSpotIndexRef.current;
+              if (idx < 0 || idx >= editStateRef.current.spots.length) return;
+              const nextSpots = editStateRef.current.spots.filter((_, i) => i !== idx);
+              const next = { ...editStateRef.current, spots: nextSpots };
+              editStateRef.current = next;
+              setEditState(next);
+              const nextIdx = Math.min(idx, nextSpots.length - 1);
+              selectedSpotIndexRef.current = nextIdx;
+              setSelectedSpotIndex(nextIdx);
+              renderPreviewNow(false);
+            }}
+            onSpotPropInput={(prop, val) => {
+              if (prop === 'size') setSpotDefaultSize(val);
+              else setSpotDefaultOpacity(val);
+              const idx = selectedSpotIndexRef.current;
+              if (idx >= 0 && idx < editStateRef.current.spots.length) {
+                const nextSpots = editStateRef.current.spots.map((s, i) => {
+                  if (i !== idx) return s;
+                  return prop === 'size'
+                    ? { ...s, radius: spotUtils.spotSizeToRadius(val) }
+                    : { ...s, opacity: val };
+                });
+                const next = { ...editStateRef.current, spots: nextSpots };
+                editStateRef.current = next;
+                setEditState(next);
+                schedulePreviewRender(true);
+              }
+            }}
+            onSpotPropCommit={() => {
+              renderPreviewNow(false);
+            }}
+            onSpotPropReset={(prop) => {
+              const def = prop === 'size' ? spotUtils.DEFAULT_SPOT_SIZE : 100;
+              if (prop === 'size') setSpotDefaultSize(def);
+              else setSpotDefaultOpacity(def);
+              const idx = selectedSpotIndexRef.current;
+              if (idx >= 0 && idx < editStateRef.current.spots.length) {
+                const nextSpots = editStateRef.current.spots.map((s, i) => {
+                  if (i !== idx) return s;
+                  return prop === 'size'
+                    ? { ...s, radius: spotUtils.spotSizeToRadius(def) }
+                    : { ...s, opacity: def };
+                });
+                const next = { ...editStateRef.current, spots: nextSpots };
+                editStateRef.current = next;
+                setEditState(next);
+                renderPreviewNow(false);
+              }
+            }}
+          />
+        );
+
+        const cropActions = {
+          onSelectAspect: (aspect: CropAspectKey) => {
             const img = originalImageRef.current;
             const origW = img ? getSourceWidth(img) : 100;
             const origH = img ? getSourceHeight(img) : 100;
             const nextCrop: CropState = { ...editStateRef.current.crop, aspect };
-            const ratio = resolveCropTargetRatio(nextCrop, origW, origH, editStateRef.current.rotation);
+            const ratio = resolveCropTargetRatio(
+              nextCrop,
+              origW,
+              origH,
+              editStateRef.current.rotation
+            );
             const fitted = fitCenteredCropForRatio(
               nextCrop,
               ratio,
@@ -4770,13 +6805,23 @@ export const App: React.FC = () => {
             editStateRef.current = next;
             setEditState(next);
             updateCropOverlayLayout();
-          }}
-          onCustomRatioChange={(customW, customH) => {
+          },
+          onCustomRatioChange: (customW: number, customH: number) => {
             const img = originalImageRef.current;
             const origW = img ? getSourceWidth(img) : 100;
             const origH = img ? getSourceHeight(img) : 100;
-            const nextCrop: CropState = { ...editStateRef.current.crop, aspect: 'custom', customW, customH };
-            const ratio = resolveCropTargetRatio(nextCrop, origW, origH, editStateRef.current.rotation);
+            const nextCrop: CropState = {
+              ...editStateRef.current.crop,
+              aspect: 'custom',
+              customW,
+              customH,
+            };
+            const ratio = resolveCropTargetRatio(
+              nextCrop,
+              origW,
+              origH,
+              editStateRef.current.rotation
+            );
             const fitted = fitCenteredCropForRatio(
               nextCrop,
               ratio,
@@ -4788,8 +6833,8 @@ export const App: React.FC = () => {
             editStateRef.current = next;
             setEditState(next);
             updateCropOverlayLayout();
-          }}
-          onFlip={() => {
+          },
+          onFlip: () => {
             const img = originalImageRef.current;
             const origW = img ? getSourceWidth(img) : 100;
             const origH = img ? getSourceHeight(img) : 100;
@@ -4806,111 +6851,472 @@ export const App: React.FC = () => {
                 height: Math.max(MIN_CROP_SIZE, curCrop.width),
               };
             }
-            const ratio = resolveCropTargetRatio(nextCrop, origW, origH, editStateRef.current.rotation);
+            const ratio = resolveCropTargetRatio(
+              nextCrop,
+              origW,
+              origH,
+              editStateRef.current.rotation
+            );
             const fitted = ratio
-              ? fitCenteredCropForRatio(nextCrop, ratio, origW, origH, editStateRef.current.rotation)
+              ? fitCenteredCropForRatio(
+                  nextCrop,
+                  ratio,
+                  origW,
+                  origH,
+                  editStateRef.current.rotation
+                )
               : nextCrop;
             const next = { ...editStateRef.current, crop: fitted };
             editStateRef.current = next;
             setEditState(next);
             updateCropOverlayLayout();
-          }}
-          onRotate90={() => {
+          },
+          onRotate90: () => {
             const nextRot = (editStateRef.current.rotation + 90) % 360;
             const next = { ...editStateRef.current, rotation: nextRot };
             editStateRef.current = next;
             setEditState(next);
             renderPreviewNow(false);
-          }}
-          onCancel={cancelCropChanges}
-          onApply={() => applyCropChanges()}
-          onStraightenInput={(val) => {
+          },
+          onCancel: () => handleCancelPendingToolSession('crop'),
+          onApply: () => handleApplyToolSession('crop'),
+          onStraightenInput: (val: number) => {
             const next = { ...editStateRef.current, straighten: val };
             editStateRef.current = next;
             setEditState(next);
             schedulePreviewRender(true);
-          }}
-          onStraightenCommit={() => renderPreviewNow(false)}
-          onStraightenReset={() => {
+          },
+          onStraightenCommit: () => {
+            renderPreviewNow(false);
+          },
+          onStraightenReset: () => {
             const next = { ...editStateRef.current, straighten: 0 };
             editStateRef.current = next;
             setEditState(next);
             renderPreviewNow(false);
-          }}
-        />
+          },
+        };
 
-        <PresetsPanel
-          active={activeTab === 'presets'}
-          disabled={!hasPhoto}
-          presets={allPresets}
-          editState={editState}
-          presetThumbSourceCanvas={presetThumbCanvasRef.current}
-          presetThumbVersion={presetThumbVersion}
-          previewRefEdge={previewRefEdge}
-          onSavePresetClick={() => setSavePresetOpen(true)}
-          onApplyPreset={(preset) => {
-            const next = applyPresetToEditState(editStateRef.current, preset);
-            editStateRef.current = next;
-            setEditState(next);
-            renderPreviewNow(false);
-            commitHistoryStep(`Preset: ${preset.name}`, next);
-          }}
-          onDeleteCustomPreset={(preset) => {
-            setConfirmModal({
-              open: true,
-              title: 'Delete Preset',
-              message: `Delete custom preset "${preset.name}"?`,
-              confirmText: 'Delete',
-              isDanger: true,
-              onConfirm: () => {
-                const next = userPresets.filter((p) => p.id !== preset.id);
-                setUserPresets(next);
-                saveUserPresetsToLocalStorage(next);
-                showToast(`Deleted "${preset.name}"`);
-              },
-            });
-          }}
-        />
+        const sharedCropNode = (
+          <CropPanel
+            active={showDesktopOrTablet || activeTab === 'crop'}
+            disabled={!hasPhoto}
+            crop={editState.crop}
+            rotation={editState.rotation}
+            straighten={editState.straighten}
+            hasPendingChanges={hasPendingForTab('crop')}
+            hideGeometry={true}
+            hideApplyCancel={true}
+            {...cropActions}
+          />
+        );
 
-        <SnapshotsPanel
-          active={activeTab === 'snapshots'}
-          hasPhoto={hasPhoto}
-          snapshots={activePhotoMeta?.snapshots || []}
-          onSaveSnapshot={() =>
-            setSnapshotNameModal({ open: true, mode: 'create', snapshot: null })
-          }
-          onRestoreSnapshot={(snap) => {
-            const next = mergeWithDefaultEditState(snap.editState);
-            next.grainSeed = editStateRef.current.grainSeed || generatePhotoGrainSeed();
-            editStateRef.current = next;
-            setEditState(next);
-            renderPreviewNow(false);
-            commitHistoryStep(`Snapshot: ${snap.name}`, next);
-            showToast(`Restored "${snap.name}"`);
-          }}
-          onRenameSnapshot={(snap) =>
-            setSnapshotNameModal({ open: true, mode: 'rename', snapshot: snap })
-          }
-          onDeleteSnapshot={async (snap) => {
-            const meta = activePhotoMetaRef.current;
-            if (!meta) return;
-            const nextSnaps = (meta.snapshots || []).filter((s) => s.id !== snap.id);
-            const updated = await storageDb.updatePhotoMeta(meta.id, { snapshots: nextSnaps });
-            if (updated) {
-              activePhotoMetaRef.current = updated;
-              setActivePhotoMeta(updated);
+        const sharedGeometryNode = (
+          <GeometryPanel
+            active={showDesktopOrTablet || activeTab === 'geometry'}
+            disabled={!hasPhoto}
+            rotation={editState.rotation}
+            straighten={editState.straighten}
+            onRotate90={cropActions.onRotate90}
+            onStraightenInput={cropActions.onStraightenInput}
+            onStraightenCommit={cropActions.onStraightenCommit}
+            onStraightenReset={cropActions.onStraightenReset}
+            onResetGeometry={() => {
+              const next = { ...editStateRef.current, rotation: 0, straighten: 0 };
+              editStateRef.current = next;
+              setEditState(next);
+              renderPreviewNow(false);
+            }}
+          />
+        );
+
+        const sharedTextNode = (
+          <TextPanel
+            active={showDesktopOrTablet || activeTab === 'text'}
+            disabled={!hasPhoto}
+            layers={editState.textLayers || []}
+            selectedTextId={selectedTextId}
+            showText={showText}
+            onAddText={handleAddTextLayer}
+            onToggleShowText={() => {
+              const next = !showTextRef.current;
+              showTextRef.current = next;
+              setShowText(next);
+              updateTextOverlayLayout();
+            }}
+            onSelectLayer={(id) => {
+              selectedTextIdRef.current = id;
+              setSelectedTextId(id);
+              updateTextOverlayLayout();
+            }}
+            onEditLayerText={openTextEditorForLayer}
+            onToggleLayerVisible={handleToggleLayerVisible}
+            onDuplicateLayer={handleDuplicateTextLayer}
+            onReorderLayer={handleReorderTextLayer}
+            onDeleteLayer={handleDeleteTextLayer}
+            onPatchLayerLive={(id, patch) => patchTextLayer(id, patch, false)}
+            onPatchLayerCommit={(id, patch) => patchTextLayer(id, patch, false)}
+            onCommitSliderStep={() => {
+              updateTextOverlayLayout();
+            }}
+          />
+        );
+
+        const sharedPresetsNode = (
+          <PresetsPanel
+            active={showDesktopOrTablet || activeTab === 'presets'}
+            disabled={!hasPhoto}
+            presets={allPresets}
+            editState={editState}
+            presetThumbSourceCanvas={presetThumbCanvasRef.current}
+            presetThumbVersion={presetThumbVersion}
+            previewRefEdge={previewRefEdge}
+            onSavePresetClick={() => setSavePresetOpen(true)}
+            onApplyPreset={(preset) => {
+              commitAllDirtyPendingTools({ silent: true, clearOverlay: false });
+              const next = applyPresetToEditState(editStateRef.current, preset);
+              editStateRef.current = next;
+              setEditState(next);
+              syncPendingBaselinesFromState(next);
+              renderPreviewNow(false);
+              commitHistoryStep(`Preset: ${preset.name}`, next);
+            }}
+            onDeleteCustomPreset={(preset) => {
+              setConfirmModal({
+                open: true,
+                title: 'Delete Preset',
+                message: `Delete custom preset "${preset.name}"?`,
+                confirmText: 'Delete',
+                isDanger: true,
+                onConfirm: () => {
+                  const next = userPresets.filter((p) => p.id !== preset.id);
+                  setUserPresets(next);
+                  saveUserPresetsToLocalStorage(next);
+                  scheduleCloudSync(3000);
+                  showToast(`Deleted "${preset.name}"`);
+                },
+              });
+            }}
+          />
+        );
+
+        const sharedSnapshotsNode = (
+          <SnapshotsPanel
+            active={showDesktopOrTablet || activeTab === 'snapshots'}
+            hasPhoto={hasPhoto}
+            snapshots={activePhotoMeta?.snapshots || []}
+            onSaveSnapshot={() => {
+              commitAllDirtyPendingTools({ silent: true, clearOverlay: false });
+              setSnapshotNameModal({ open: true, mode: 'create', snapshot: null });
+            }}
+            onRestoreSnapshot={(snap) => {
+              commitAllDirtyPendingTools({ silent: true, clearOverlay: false });
+              const next = mergeWithDefaultEditState(snap.editState);
+              next.grainSeed = editStateRef.current.grainSeed || generatePhotoGrainSeed();
+              editStateRef.current = next;
+              setEditState(next);
+              syncPendingBaselinesFromState(next);
+              renderPreviewNow(false);
+              commitHistoryStep(`Snapshot: ${snap.name}`, next);
+              showToast(`Restored "${snap.name}"`);
+            }}
+            onRenameSnapshot={(snap) =>
+              setSnapshotNameModal({ open: true, mode: 'rename', snapshot: snap })
             }
-            showToast(`Deleted snapshot "${snap.name}"`);
-          }}
-        />
+            onDeleteSnapshot={async (snap) => {
+              const meta = activePhotoMetaRef.current;
+              if (!meta) return;
+              const nextSnaps = (meta.snapshots || []).filter((s) => s.id !== snap.id);
+              const updated = await storageDb.updatePhotoMeta(meta.id, {
+                snapshots: nextSnaps,
+                updatedAt: Date.now(),
+              });
+              if (updated) {
+                activePhotoMetaRef.current = updated;
+                setActivePhotoMeta(updated);
+                scheduleCloudSync(3000);
+              }
+              showToast(`Deleted snapshot "${snap.name}"`);
+            }}
+          />
+        );
 
-        <HistoryPanel
-          active={activeTab === 'history'}
-          historyStack={historyStack}
-          historyIndex={historyIndex}
-          onJumpToIndex={handleJumpHistory}
-        />
-      </EditorView>
+        const sharedHistoryNode = (
+          <HistoryPanel
+            active={showDesktopOrTablet || activeTab === 'history'}
+            historyStack={historyStack}
+            historyIndex={historyIndex}
+            onJumpToIndex={handleJumpHistory}
+          />
+        );
+
+        const desktopToolSections = [
+          { key: 'light' as const, label: 'Light', content: sharedLightNode },
+          { key: 'color' as const, label: 'Color', content: sharedColorNode },
+          { key: 'hsl' as const, label: 'HSL', content: sharedHslNode },
+          { key: 'curve' as const, label: 'Curve', content: sharedCurveNode },
+          { key: 'detail' as const, label: 'Detail', content: sharedDetailNode },
+          { key: 'effects' as const, label: 'Effects', content: sharedEffectsNode },
+          { key: 'grading' as const, label: 'Grading', content: sharedGradingNode },
+          { key: 'geometry' as const, label: 'Geometry', content: sharedGeometryNode },
+          { key: 'crop' as const, label: 'Crop', content: sharedCropNode },
+          { key: 'masks' as const, label: 'Masks', content: sharedMasksNode },
+          { key: 'spot' as const, label: 'Spots', content: sharedSpotNode },
+          { key: 'text' as const, label: 'Text', content: sharedTextNode },
+        ];
+
+        return (
+          <EditorView
+            visible={activeView === 'editor'}
+            viewportTier={viewportTier}
+            hasPhoto={hasPhoto}
+            hasEdits={hasEdits}
+            canUndo={historyIndex > 0}
+            canRedo={historyIndex >= 0 && historyIndex < historyStack.length - 1}
+            hasCopiedEdits={Boolean(copiedEdits)}
+            menuOpen={editorMenuOpen}
+            isMaximized={isMaximized}
+            leftPanelOpen={leftPanelOpen}
+            rightPanelOpen={rightPanelOpen}
+            phoneSheetState={phoneSheetState}
+            phonePanelHidden={phonePanelHidden}
+            isComparingOriginal={isComparingOriginal}
+            isShowingOriginalImg={isShowingOriginalImg}
+            originalFileUrl={originalFileUrl}
+            rawPreviewOnly={Boolean(activePhotoMeta?.rawPreviewOnly)}
+            rawProgressVisible={rawProgress.visible}
+            rawProgressText={rawProgress.text}
+            rawProgressPct={rawProgress.pct}
+            isWbEyedropperActive={isWbEyedropperActive}
+            dimensionsLabel={dimensionsLabel}
+            autosaveVisible={autosaveVisible}
+            activeTab={activeTab}
+            lastUsedTool={lastUsedTool}
+            activeOverlayTool={activeOverlayTool}
+            geometryAngleDeg={editState.straighten}
+            focusedDesktopTool={focusedDesktopTool}
+            desktopOpenSections={desktopOpenSections}
+            hasPendingForTab={hasPendingForTab}
+            activePhotoRating={activePhotoMeta?.rating || 0}
+            activePhotoId={activePhotoMeta?.id || null}
+            albums={albums}
+            allPhotos={allPhotos}
+            filteredPhotos={filteredPhotos}
+            activeAlbumId={activeAlbumId}
+            thumbUrls={thumbUrls}
+            histogramCollapsed={histogramCollapsed}
+            hasShadowClipping={hasShadowClipping}
+            hasHighlightClipping={hasHighlightClipping}
+            showShadowClipping={showShadowClipping}
+            showHighlightClipping={showHighlightClipping}
+            zoomControlVisible={hasPhoto && !isWbEyedropperActive}
+            zoomMode={zoomMode}
+            zoomPct={zoomPct}
+            zoomIndicatorLabel={zoomIndicatorLabel}
+            zoomPopoverOpen={zoomPopoverOpen}
+            stageRef={stageRef}
+            canvasWrapperRef={canvasWrapperRef}
+            editorCanvasRef={editorCanvasRef}
+            zoomDetailCanvasRef={zoomDetailCanvasRef}
+            originalCompareImgRef={originalCompareImgRef}
+            cropOverlayRef={cropOverlayRef}
+            cropShadeBoxRef={cropShadeBoxRef}
+            cropBoxRef={cropBoxRef}
+            geometryOverlayRef={geometryOverlayRef}
+            clippingOverlayRef={clippingOverlayRef}
+            maskOverlayRef={maskOverlayRef}
+            spotOverlayRef={spotOverlayRef}
+            textOverlayRef={textOverlayRef}
+            wbPickerOverlayRef={wbPickerOverlayRef}
+            wbLoupeRef={wbLoupeRef}
+            histogramCanvasRef={histogramCanvasRef}
+            onBackToLibrary={() => void handleBackToLibrary()}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onToggleMaximize={handleToggleMaximize}
+            onToggleLeftPanel={handleToggleLeftPanel}
+            onToggleRightPanel={handleToggleRightPanel}
+            onChangePhoneSheetState={(next) => {
+              setPhonePanelHidden(false);
+              phoneSheetStateRef.current = next;
+              setPhoneSheetState(next);
+              if (next !== 'collapsed' && isPendingToolKey(activeTabRef.current)) {
+                if (activeOverlayToolRef.current !== activeTabRef.current) {
+                  syncPendingBaselinesFromState(editStateRef.current);
+                  activeOverlayToolRef.current = activeTabRef.current;
+                  setActiveOverlayTool(activeTabRef.current);
+                  requestAnimationFrame(() => renderPreviewNow(false));
+                }
+              }
+            }}
+            onRatePhoto={(star) => void handleSetActivePhotoRating(star)}
+            onSelectAlbum={(albumId) => {
+              setActiveAlbumId(albumId);
+            }}
+            onSelectPhotoFromLeftPanel={(photo) => {
+              commitAllDirtyPendingTools({ silent: true, clearOverlay: true });
+              void openPhotoInEditor(photo);
+            }}
+            onToggleMenu={() => {
+              setZoomPopoverOpen(false);
+              setEditorMenuOpen((o) => !o);
+            }}
+            onCopyEdits={() => {
+              setEditorMenuOpen(false);
+              setCopyEditsOpen(true);
+            }}
+            onPasteEdits={handlePasteEditsInEditor}
+            onImportNewPhoto={() => {
+              setEditorMenuOpen(false);
+              triggerImportPicker();
+            }}
+            onOpenSettings={() => {
+              setEditorMenuOpen(false);
+              setSettingsOpen(true);
+            }}
+            onExport={() => void handleExportSinglePhoto()}
+            onCancelWbEyedropper={() => {
+              setIsWbEyedropperActive(false);
+              if (wbLoupeRef.current) wbLoupeRef.current.classList.add('is-hidden');
+            }}
+            onToggleZoomPopover={() => {
+              setEditorMenuOpen(false);
+              setZoomPopoverOpen((o) => !o);
+            }}
+            onZoomSliderChange={(pct) => setZoomCustomScale(pct / 100, { fromSlider: true })}
+            onApplyCustomZoomPct={(pct) => setZoomCustomScale(pct / 100)}
+            onSelectZoomPreset={(preset) => {
+              if (preset === 'fit') resetZoomToFit();
+              else if (preset === 'fill') {
+                if (!originalImageRef.current) return;
+                const { fillScale } = getZoomFitAndFillScales();
+                zoomModeRef.current = 'fill';
+                zoomScaleRef.current = fillScale;
+                zoomPanRef.current = { x: 0, y: 0 };
+                applyZoomTransform();
+                syncZoomIndicatorState();
+                scheduleZoomDetailRender({ delayMs: 40 });
+              } else if (preset === '100') {
+                setZoomCustomScale(1.0);
+              } else {
+                setZoomCustomScale(2.0);
+              }
+            }}
+            onStagePointerDown={onStagePointerDown}
+            onStagePointerMove={onStagePointerMove}
+            onStagePointerUp={onStagePointerUp}
+            onStageWheel={onStageWheel}
+            onCropPointerDown={onCropPointerDown}
+            onMaskPointerDown={onMaskPointerDown}
+            onMaskPointerMove={onMaskPointerMove}
+            onMaskPointerUp={onMaskPointerUp}
+            onMaskPointerLeave={() => {
+              brushCursorRef.current = null;
+              updateMaskOverlayLayout();
+            }}
+            onSpotPointerDown={handleAddOrDragSpot}
+            onSpotPointerMove={onSpotPointerMove}
+            onSpotPointerUp={onSpotPointerUp}
+            onTextPointerDown={onTextPointerDown}
+            onTextPointerMove={onTextPointerMove}
+            onTextPointerUp={onTextPointerUp}
+            onWbPointerDown={(e) => {
+              e.stopPropagation();
+              wbPointerIdRef.current = e.pointerId;
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                // ignore
+              }
+              sampleWbNeutralAtClient(e.clientX, e.clientY, false);
+            }}
+            onWbPointerMove={(e) => {
+              if (wbPointerIdRef.current !== e.pointerId) return;
+              sampleWbNeutralAtClient(e.clientX, e.clientY, false);
+            }}
+            onWbPointerUp={(e) => {
+              if (wbPointerIdRef.current !== e.pointerId) return;
+              wbPointerIdRef.current = null;
+              sampleWbNeutralAtClient(e.clientX, e.clientY, true);
+            }}
+            onWbPointerCancel={() => {
+              wbPointerIdRef.current = null;
+              if (wbLoupeRef.current) wbLoupeRef.current.classList.add('is-hidden');
+            }}
+            onCompareStart={() => {
+              if (!hasPhoto) return;
+              isComparingOriginalRef.current = true;
+              setIsComparingOriginal(true);
+              renderPreviewNow(false);
+            }}
+            onCompareEnd={() => {
+              if (!isComparingOriginalRef.current) return;
+              isComparingOriginalRef.current = false;
+              setIsComparingOriginal(false);
+              renderPreviewNow(false);
+            }}
+            onToggleShowOriginal={() => {
+              if (!hasPhoto) return;
+              const next = !isShowingOriginalImgRef.current;
+              isShowingOriginalImgRef.current = next;
+              setIsShowingOriginalImg(next);
+              if (next) {
+                clearZoomDetailTile();
+                if (cropOverlayRef.current) cropOverlayRef.current.classList.add('is-hidden');
+                if (geometryOverlayRef.current) geometryOverlayRef.current.classList.add('is-hidden');
+                if (clippingOverlayRef.current) clippingOverlayRef.current.classList.add('is-hidden');
+                if (maskOverlayRef.current) maskOverlayRef.current.classList.add('is-hidden');
+                if (spotOverlayRef.current) spotOverlayRef.current.classList.add('is-hidden');
+                if (textOverlayRef.current) textOverlayRef.current.classList.add('is-hidden');
+              } else {
+                requestAnimationFrame(() => renderPreviewNow(false));
+              }
+            }}
+            onResetAll={handleResetAll}
+            onToggleHistogramCollapse={handleToggleHistogramCollapse}
+            onToggleShadowClipping={() => {
+              const next = !showShadowClippingRef.current;
+              showShadowClippingRef.current = next;
+              setShowShadowClipping(next);
+              refreshHistogramAndClipping(true);
+            }}
+            onToggleHighlightClipping={() => {
+              const next = !showHighlightClippingRef.current;
+              showHighlightClippingRef.current = next;
+              setShowHighlightClipping(next);
+              refreshHistogramAndClipping(true);
+            }}
+            onSelectTab={handleSelectTab}
+            onApplyTool={(tab) => handleApplyToolSession(tab)}
+            onCancelPendingTool={(tool) => handleCancelPendingToolSession(tool)}
+            onToggleDesktopSection={handleToggleDesktopSection}
+            onFocusDesktopSection={handleFocusDesktopSection}
+            onInteractDesktopSection={handleInteractDesktopSection}
+            onApplyDesktopSection={(key) => handleApplyToolSession(key)}
+            onCancelDesktopSection={(key) => handleCancelPendingToolSession(key)}
+            desktopToolSections={desktopToolSections}
+            presetsPanelNode={sharedPresetsNode}
+            snapshotsPanelNode={sharedSnapshotsNode}
+            historyPanelNode={sharedHistoryNode}
+          >
+            {sharedLightNode}
+            {sharedColorNode}
+            {sharedHslNode}
+            {sharedCurveNode}
+            {sharedDetailNode}
+            {sharedEffectsNode}
+            {sharedGradingNode}
+            {sharedGeometryNode}
+            {sharedCropNode}
+            {sharedMasksNode}
+            {sharedSpotNode}
+            {sharedTextNode}
+            {sharedPresetsNode}
+            {sharedSnapshotsNode}
+            {sharedHistoryNode}
+          </EditorView>
+        );
+      })()}
 
       {/* Modals */}
       <SavePresetModal
@@ -4928,6 +7334,7 @@ export const App: React.FC = () => {
           setUserPresets(next);
           saveUserPresetsToLocalStorage(next);
           setSavePresetOpen(false);
+          scheduleCloudSync(3000);
           showToast(`Saved preset "${name}"`);
         }}
       />
@@ -4976,16 +7383,56 @@ export const App: React.FC = () => {
         lastBackupInfo={lastBackupInfo}
         backupReminderVisible={backupReminder.show}
         backupReminderText={backupReminder.text}
+        cloudConnected={cloudConnected}
+        cloudAuthStatus={cloudAuthStatus}
+        cloudProfile={cloudProfile}
+        cloudSyncPhase={cloudSyncPhase}
+        cloudTransferProgress={cloudTransferProgress}
+        cloudUsage={cloudUsage}
+        cloudError={cloudError}
+        cloudLastSyncedAt={cloudLastSyncedAt}
+        cloudOnlyCount={cloudOnlyCount}
+        onGoogleSignIn={() => void handleGoogleSignIn()}
+        onGoogleReconnect={() => void handleGoogleReconnect()}
+        onGoogleSignOut={() => void handleGoogleSignOut()}
+        onCloudSyncNow={() => void runCloudSync({ manual: true })}
+        onCloudRetryUpload={() => void runCloudSync({ manual: true })}
+        onCloudCancelTransfer={handleCloudCancelTransfer}
+        onCloudRestoreAll={() => {
+          setSettingsOpen(false);
+          void handleRestoreAllFromCloud();
+        }}
+        onDeleteCloudData={handleDeleteCloudData}
         onClose={() => setSettingsOpen(false)}
         onUpdateSettings={(next) => {
+          const prevOriginals = settingsRef.current.cloudBackupOriginals;
+          const prevWifi = settingsRef.current.cloudWifiOnly;
+          const prevShowHistogram = settingsRef.current.showHistogram;
+          settingsRef.current = next;
           setSettings(next);
           persistAppSettings(next);
+          if (next.showHistogram !== prevShowHistogram) {
+            const collapsedNext = !next.showHistogram;
+            setHistogramCollapsed(collapsedNext);
+            writeStoredBoolean(HISTOGRAM_COLLAPSED_STORAGE_KEY, collapsedNext);
+            if (!collapsedNext) {
+              requestAnimationFrame(() => refreshHistogramAndClipping(true));
+            }
+          }
           setBatchExportOptions((prev) => ({
             ...prev,
             format: next.exportFormat,
             quality: next.exportQuality,
             removeMetadata: next.removeMetadata,
           }));
+          if (
+            (!prevOriginals && next.cloudBackupOriginals) ||
+            (prevWifi && !next.cloudWifiOnly)
+          ) {
+            scheduleCloudSync(250);
+          } else {
+            scheduleCloudSync(3000);
+          }
         }}
         onBackupEditsJson={() => void handleBackupEditsJson()}
         onBackupWithPhotosZip={() => void handleBackupWithPhotosZip()}
@@ -5002,6 +7449,9 @@ export const App: React.FC = () => {
               await storageDb.clearAllData();
               try {
                 localStorage.removeItem(LAST_BACKUP_STORAGE_KEY);
+                localStorage.removeItem(HISTOGRAM_COLLAPSED_STORAGE_KEY);
+                localStorage.removeItem(LEFT_PANEL_OPEN_STORAGE_KEY);
+                localStorage.removeItem(RIGHT_PANEL_OPEN_STORAGE_KEY);
               } catch {
                 // ignore
               }
@@ -5011,6 +7461,9 @@ export const App: React.FC = () => {
               const defSettings = { ...DEFAULT_APP_SETTINGS };
               setSettings(defSettings);
               persistAppSettings(defSettings);
+              setHistogramCollapsed(!defSettings.showHistogram);
+              setLeftPanelOpen(true);
+              setRightPanelOpen(true);
               activePhotoMetaRef.current = null;
               setActivePhotoMeta(null);
               setActiveAlbumId(null);
@@ -5083,6 +7536,7 @@ export const App: React.FC = () => {
           }
           setAlbumNameModal({ open: false, mode: 'create', album: null, fromAddToAlbum: false });
           await refreshLibrary();
+          scheduleCloudSync(3000);
         }}
       />
 
@@ -5103,6 +7557,7 @@ export const App: React.FC = () => {
           setSelectedPhotoIds(new Set());
           setIsSelectMode(false);
           await refreshLibrary();
+          scheduleCloudSync(3000);
           showToast('Added to selected albums');
         }}
       />
@@ -5135,13 +7590,20 @@ export const App: React.FC = () => {
               id: generateId('snap'),
               name,
               createdAt: Date.now(),
-              editState: extractAdjustmentValues(editStateRef.current, { includeGrain: true }),
+              editState: {
+                ...extractAdjustmentValues(editStateRef.current, { includeGrain: true }),
+                textLayers: cloneTextLayers(editStateRef.current.textLayers),
+              },
             });
           }
-          const updated = await storageDb.updatePhotoMeta(meta.id, { snapshots: nextSnaps });
+          const updated = await storageDb.updatePhotoMeta(meta.id, {
+            snapshots: nextSnaps,
+            updatedAt: Date.now(),
+          });
           if (updated) {
             activePhotoMetaRef.current = updated;
             setActivePhotoMeta(updated);
+            scheduleCloudSync(3000);
           }
           setSnapshotNameModal({ open: false, mode: 'create', snapshot: null });
           showToast(
@@ -5149,6 +7611,34 @@ export const App: React.FC = () => {
               ? `Renamed snapshot to "${name}"`
               : `Saved snapshot "${name}"`
           );
+        }}
+      />
+
+      <TextEditModal
+        open={textEditModal.open}
+        initialText={textEditModal.initialText}
+        fontId={textEditModal.fontId}
+        onLiveChange={(draftText) => {
+          if (textEditModal.layerId) {
+            patchTextLayer(textEditModal.layerId, { text: draftText }, false);
+          }
+        }}
+        onCancel={() => {
+          if (textEditModal.layerId) {
+            patchTextLayer(
+              textEditModal.layerId,
+              { text: textEditModal.initialText },
+              false
+            );
+          }
+          setTextEditModal((prev) => ({ ...prev, open: false, layerId: null }));
+        }}
+        onDone={(finalText) => {
+          const targetId = textEditModal.layerId;
+          setTextEditModal((prev) => ({ ...prev, open: false, layerId: null }));
+          if (!targetId) return;
+          const sanitized = finalText.length > 0 ? finalText : 'Tap to edit';
+          patchTextLayer(targetId, { text: sanitized }, false);
         }}
       />
 

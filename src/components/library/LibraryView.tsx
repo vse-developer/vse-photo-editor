@@ -4,8 +4,11 @@ import { AlbumsSection } from './AlbumsSection';
 import { LibraryOrgToolbar } from './LibraryOrgToolbar';
 import { LibraryGrid } from './LibraryGrid';
 import { LibraryBatchBar } from './LibraryBatchBar';
+import { preloadGisScript } from '../../engine/googleAuth';
 import type {
   AlbumRecord,
+  CloudAuthStatus,
+  CloudTransferProgress,
   LibraryFilters,
   LibrarySortBy,
   PhotoRecord,
@@ -29,6 +32,13 @@ interface LibraryViewProps {
   hasCopiedEdits: boolean;
   backupReminderVisible: boolean;
   backupReminderText: string;
+  cloudConnected: boolean;
+  cloudAuthStatus: CloudAuthStatus;
+  cloudOnlyCount: number;
+  cloudTransferProgress: CloudTransferProgress | null;
+  cloudRestoringAll: boolean;
+  onCloudReconnect: () => void;
+  onRestoreAllFromCloud: () => void;
   onOpenEditor: () => void;
   onToggleSelectMode: (enabled: boolean) => void;
   onToggleSelectAll: () => void;
@@ -72,6 +82,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   hasCopiedEdits,
   backupReminderVisible,
   backupReminderText,
+  cloudConnected,
+  cloudAuthStatus,
+  cloudOnlyCount,
+  cloudTransferProgress,
+  cloudRestoringAll,
+  onCloudReconnect,
+  onRestoreAllFromCloud,
   onOpenEditor,
   onToggleSelectMode,
   onToggleSelectAll,
@@ -176,6 +193,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             <span>Import</span>
           </button>
 
+          {cloudConnected && cloudAuthStatus === 'needs_reconnect' && (
+            <button
+              type="button"
+              id="library-cloud-reconnect-btn"
+              className="btn btn-secondary btn-compact cloud-reconnect-chip"
+              title="Reconnect Google Drive sync"
+              onPointerDown={() => preloadGisScript()}
+              onClick={onCloudReconnect}
+            >
+              Reconnect
+            </button>
+          )}
+
           <button
             type="button"
             id="library-settings-btn"
@@ -233,6 +263,30 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           onBackupClick={onOpenSettings}
           onDismiss={onDismissBackupReminder}
         />
+
+        {cloudOnlyCount > 0 && (
+          <div className="library-cloud-restore-bar" role="status">
+            <div className="backup-reminder-copy">
+              <strong className="library-cloud-restore-title">
+                {cloudRestoringAll && cloudTransferProgress
+                  ? `Restoring ${cloudTransferProgress.currentIndex} of ${cloudTransferProgress.totalCount}: ${cloudTransferProgress.currentName}`
+                  : `${cloudOnlyCount} photo${cloudOnlyCount === 1 ? '' : 's'} in cloud`}
+              </strong>
+              <span className="backup-reminder-text">
+                Edits are loaded. Tap any photo to download it, or restore all originals.
+              </span>
+            </div>
+            <button
+              type="button"
+              id="library-cloud-restore-all-btn"
+              className="btn btn-primary btn-compact"
+              disabled={cloudRestoringAll}
+              onClick={onRestoreAllFromCloud}
+            >
+              {cloudRestoringAll ? 'Restoring…' : 'Restore all'}
+            </button>
+          </div>
+        )}
 
         <AlbumsSection
           visible={showOrgSections}

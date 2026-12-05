@@ -175,6 +175,7 @@
       dateTaken,
       sortDateTaken: dateTaken > 0 ? dateTaken : createdAt,
       hasEdits: Boolean(record.hasEdits),
+      cloudOnly: Boolean(record.cloudOnly),
       originalFormat: String(record.originalFormat || '').toLowerCase(),
       createdAt,
       updatedAt: typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt)
@@ -414,6 +415,9 @@
           : Boolean(existing && existing.rawPreviewOnly),
         editState: photo.editState !== undefined ? photo.editState : (existing && existing.editState),
         hasEdits: Boolean(photo.hasEdits),
+        cloudOnly: photo.cloudOnly !== undefined
+          ? Boolean(photo.cloudOnly)
+          : (hasOriginalPayload ? false : Boolean(existing && existing.cloudOnly)),
         rating,
         flag,
         albumIds,
@@ -541,6 +545,12 @@
         normalized.dateTaken = patch.dateTaken;
         normalized.sortDateTaken = patch.dateTaken > 0 ? patch.dateTaken : normalized.createdAt;
       }
+      if (patch.cloudOnly !== undefined) {
+        normalized.cloudOnly = Boolean(patch.cloudOnly);
+      }
+      if (typeof patch.updatedAt === 'number' && Number.isFinite(patch.updatedAt) && patch.updatedAt > 0) {
+        normalized.updatedAt = patch.updatedAt;
+      }
 
       store.put(normalized);
       await transactionDone(tx);
@@ -625,6 +635,22 @@
       return 0;
     } catch (_) {
       return 0;
+    }
+  }
+
+  /**
+   * Returns a Set of all photo IDs that currently have an original binary stored
+   * locally in `STORE_ORIGINALS`. Used to distinguish local vs "In cloud" photos.
+   * @returns {Promise<Set<string>>}
+   */
+  async function listOriginalIds() {
+    try {
+      const db = await openDatabase();
+      const tx = db.transaction(STORE_ORIGINALS, 'readonly');
+      const keys = await requestToPromise(tx.objectStore(STORE_ORIGINALS).getAllKeys());
+      return new Set((keys || []).map((k) => String(k)));
+    } catch (_) {
+      return new Set();
     }
   }
 
@@ -912,6 +938,7 @@
             }
             const rec = normalizePhotoRecordFields(cursor.value);
             rec.albumIds = rec.albumIds.filter((id) => id !== albumId);
+            rec.updatedAt = Date.now();
             cursor.update(rec);
             cursor.continue();
           };
@@ -964,6 +991,7 @@
         const merged = new Set(normalized.albumIds);
         cleanAlbums.forEach((aid) => merged.add(aid));
         normalized.albumIds = Array.from(merged);
+        normalized.updatedAt = Date.now();
         store.put(normalized);
         updatedCount += 1;
       }
@@ -997,6 +1025,7 @@
         const normalized = normalizePhotoRecordFields(rec);
         if (normalized.albumIds.includes(albumId)) {
           normalized.albumIds = normalized.albumIds.filter((id) => id !== albumId);
+          normalized.updatedAt = Date.now();
           store.put(normalized);
           updatedCount += 1;
         }
@@ -1087,6 +1116,7 @@
     updatePhotoMeta,
     getPhoto,
     getPhotoOriginalSize,
+    listOriginalIds,
     listPhotos,
     queryPhotos,
     deletePhoto,

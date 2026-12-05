@@ -29,6 +29,8 @@ export interface PhotoMetaPatch {
   albumIds?: string[];
   snapshots?: SnapshotRecord[];
   dateTaken?: number;
+  cloudOnly?: boolean;
+  updatedAt?: number;
 }
 
 export interface VseStorageDbApi {
@@ -36,6 +38,7 @@ export interface VseStorageDbApi {
   updatePhotoMeta(id: string, patch: PhotoMetaPatch): Promise<PhotoRecord | null>;
   getPhoto(id: string): Promise<PhotoRecord | null>;
   getPhotoOriginalSize(id: string): Promise<number>;
+  listOriginalIds(): Promise<Set<string>>;
   listPhotos(): Promise<PhotoRecord[]>;
   queryPhotos(options?: QueryPhotosOptions): Promise<QueryPhotosResult>;
   deletePhoto(id: string): Promise<void>;

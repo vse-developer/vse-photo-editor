@@ -32,10 +32,12 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
         const rating = Math.max(0, Math.min(5, Math.round(photo.rating || 0)));
         const flag = photo.flag || 'none';
         const thumbUrl = thumbUrls.get(photo.id);
+        const isCloudOnly = Boolean(photo.cloudOnly);
         const cardClass = [
           'library-card',
           isSelected ? 'is-selected' : '',
           flag === 'rejected' ? 'is-rejected' : '',
+          isCloudOnly ? 'is-cloud-only' : '',
         ]
           .filter(Boolean)
           .join(' ');
@@ -57,15 +59,29 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
               }
             }}
           >
-            <img
-              className="library-thumb"
-              src={thumbUrl || undefined}
-              alt={photo.name || 'Imported photo'}
-              loading="lazy"
-              decoding="async"
-            />
+            {thumbUrl ? (
+              <img
+                className="library-thumb"
+                src={thumbUrl}
+                alt={photo.name || 'Imported photo'}
+                loading="lazy"
+                decoding="async"
+              />
+            ) : (
+              <div className="library-thumb library-cloud-placeholder" aria-hidden="true">
+                <svg viewBox="0 0 24 24" className="library-cloud-placeholder-icon">
+                  <path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM17 13l-5 5-5-5h3V9h4v4h3z" />
+                </svg>
+                <span className="library-cloud-placeholder-name">{photo.name || 'Cloud photo'}</span>
+              </div>
+            )}
 
             {photo.hasEdits && <span className="edited-badge">Edited</span>}
+            {isCloudOnly && (
+              <span className="cloud-badge" title="Metadata & edits synced — tap to download original">
+                In cloud
+              </span>
+            )}
 
             {(rating > 0 || flag === 'picked' || flag === 'rejected') && (
               <div className="library-thumb-org" aria-hidden="true">
