@@ -64,6 +64,7 @@ export const CropPanel: React.FC<CropPanelProps> = ({
       className={active ? 'tab-panel' : 'tab-panel is-hidden'}
       id="panel-crop"
       data-panel="crop"
+      data-tutorial="crop-geometry"
       aria-label="Crop and geometry"
     >
       <div className="crop-controls">

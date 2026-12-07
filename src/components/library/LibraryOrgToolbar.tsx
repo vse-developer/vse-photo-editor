@@ -118,6 +118,7 @@ export const LibraryOrgToolbar: React.FC<LibraryOrgToolbarProps> = ({
     <section
       className={visible ? 'library-org-toolbar' : 'library-org-toolbar is-hidden'}
       id="library-org-toolbar"
+      data-tutorial="library"
       aria-label="Search, sort, and filter photos"
     >
       <div className="library-search-row">

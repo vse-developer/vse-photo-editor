@@ -45,6 +45,7 @@ interface DesktopLeftPanelProps {
   thumbUrls: Map<string, string>;
   onSelectAlbum: (albumId: string | null) => void;
   onSelectPhoto: (photo: PhotoRecord) => void;
+  tutorialFocusKey?: LeftSectionKey | null;
   presetsContent: React.ReactNode;
   snapshotsContent: React.ReactNode;
   historyContent: React.ReactNode;
@@ -65,6 +66,7 @@ export const DesktopLeftPanel: React.FC<DesktopLeftPanelProps> = ({
   thumbUrls,
   onSelectAlbum,
   onSelectPhoto,
+  tutorialFocusKey,
   presetsContent,
   snapshotsContent,
   historyContent,
@@ -77,6 +79,15 @@ export const DesktopLeftPanel: React.FC<DesktopLeftPanelProps> = ({
     history: false,
   });
   const sectionRefs = useRef<Partial<Record<LeftSectionKey, HTMLElement | null>>>({});
+
+  React.useEffect(() => {
+    if (!tutorialFocusKey) return;
+    setActiveRailSection(tutorialFocusKey);
+    setOpenSections((prev) => ({ ...prev, [tutorialFocusKey]: true }));
+    window.setTimeout(() => {
+      sectionRefs.current[tutorialFocusKey]?.scrollIntoView({ behavior: 'auto', block: 'nearest' });
+    }, 60);
+  }, [tutorialFocusKey]);
 
   const toggleSection = (key: LeftSectionKey) => {
     setActiveRailSection(key);

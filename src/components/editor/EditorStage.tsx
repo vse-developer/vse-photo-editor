@@ -119,6 +119,7 @@ export const EditorStage: React.FC<EditorStageProps> = ({
       ref={stageRef as React.RefObject<HTMLElement>}
       className="stage"
       id="stage"
+      data-tutorial="preview"
       onPointerDown={onStagePointerDown}
       onPointerMove={onStagePointerMove}
       onPointerUp={onStagePointerUp}

@@ -25,6 +25,7 @@ export const DetailPanel: React.FC<DetailPanelProps> = ({
       className={active ? 'tab-panel' : 'tab-panel is-hidden'}
       id="panel-detail"
       data-panel="detail"
+      data-tutorial="detail-effects-grading"
       aria-label="Detail adjustments"
     >
       <div className="detail-controls">

@@ -31,6 +31,7 @@ export const HslPanel: React.FC<HslPanelProps> = ({
       className={active ? 'tab-panel' : 'tab-panel is-hidden'}
       id="panel-hsl"
       data-panel="hsl"
+      data-tutorial="hsl-curve"
       aria-label="HSL color mixer adjustments"
     >
       <div className="hsl-controls">

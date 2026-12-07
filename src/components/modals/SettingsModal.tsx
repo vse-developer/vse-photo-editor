@@ -44,6 +44,7 @@ interface SettingsModalProps {
   onDeleteCloudData: () => void;
   // ---- Existing Backup / Settings props ----
   onClose: () => void;
+  onOpenTutorial: () => void;
   onUpdateSettings: (next: AppSettings) => void;
   onBackupEditsJson: () => void;
   onBackupWithPhotosZip: () => void;
@@ -95,6 +96,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onCloudRestoreAll,
   onDeleteCloudData,
   onClose,
+  onOpenTutorial,
   onUpdateSettings,
   onBackupEditsJson,
   onBackupWithPhotosZip,
@@ -294,6 +296,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <section
           className="settings-account-box"
           id="settings-account-section"
+          data-tutorial="backup-finish"
           aria-labelledby="settings-account-heading"
         >
           <div className="settings-backup-header-row">
@@ -722,6 +725,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             onClick={onClearAllData}
           >
             Clear all data
+          </button>
+        </div>
+
+        <div className="settings-tutorial-box">
+          <div className="settings-danger-text">
+            <span className="batch-option-label">Interactive Tutorial</span>
+            <span className="settings-danger-desc">
+              Replay the 15-step walkthrough for editing tools, export, and backup.
+            </span>
+          </div>
+          <button
+            type="button"
+            id="settings-tutorial-btn"
+            className="btn btn-secondary settings-tutorial-btn"
+            onClick={onOpenTutorial}
+          >
+            <svg className="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 17h-2v-2h2v2zm2.07-7.75l-.9.92C13.45 12.9 13 13.5 13 15h-2v-.5c0-1.1.45-2.1 1.17-2.83l1.24-1.26c.37-.36.59-.86.59-1.41 0-1.1-.9-2-2-2s-2 .9-2 2H8c0-2.21 1.79-4 4-4s4 1.79 4 4c0 .88-.36 1.68-.93 2.25z" />
+            </svg>
+            <span>Tutorial</span>
           </button>
         </div>
 

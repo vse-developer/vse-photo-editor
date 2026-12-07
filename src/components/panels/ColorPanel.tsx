@@ -31,6 +31,7 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
       className={active ? 'tab-panel' : 'tab-panel is-hidden'}
       id="panel-color"
       data-panel="color"
+      data-tutorial="color"
       aria-label="Color adjustments"
     >
       <div className="wb-controls-bar">

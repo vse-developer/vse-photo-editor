@@ -13,7 +13,10 @@ import type { OpenedZipArchive } from './engine/zipBuilder.d';
 import {
   BUILTIN_PRESETS,
   applyPresetToEditState,
+  loadFavoritePresetIdsFromLocalStorage,
   loadUserPresetsFromLocalStorage,
+  resetPresetAdjustmentsOnEditState,
+  saveFavoritePresetIdsToLocalStorage,
   saveUserPresetsToLocalStorage,
 } from './engine/presets';
 import {
@@ -232,6 +235,11 @@ import { BatchEditsModal } from './components/modals/BatchEditsModal';
 import { BackupProgressModal } from './components/modals/BackupProgressModal';
 import { BackupSavePromptModal } from './components/modals/BackupSavePromptModal';
 import { TextEditModal } from './components/modals/TextEditModal';
+import { TutorialOverlay } from './components/modals/TutorialOverlay';
+import {
+  TUTORIAL_DONE_STORAGE_KEY,
+  TUTORIAL_STEPS,
+} from './engine/tutorialData';
 import {
   clearMemoryAccessToken,
   getMemoryTokenExpiresAt,
@@ -520,6 +528,29 @@ export const App: React.FC = () => {
   const [activeView, setActiveView] = useState<'library' | 'editor'>('library');
   const [onboardingOpen, setOnboardingOpen] = useState(false);
 
+  // ---- Interactive First-Run & Replayable Tutorial State ----
+  const [tutorialOpen, setTutorialOpen] = useState(false);
+  const [tutorialStepIndex, setTutorialStepIndex] = useState(0);
+  const [tutorialLeftSection, setTutorialLeftSection] = useState<
+    'library' | 'presets' | 'snapshots' | 'history' | null
+  >(null);
+  const [tutorialRightSection, setTutorialRightSection] = useState<RightToolSectionKey | null>(null);
+  const [tutorialTabletMode, setTutorialTabletMode] = useState<
+    'tools' | 'presets' | 'snapshots' | 'history' | null
+  >(null);
+  const tutorialSnapshotRef = useRef<{
+    activeView: 'library' | 'editor';
+    activeTab: EditorTabKey;
+    phoneSheetState: PhoneSheetState;
+    phonePanelHidden: boolean;
+    isMaximized: boolean;
+    leftPanelOpen: boolean;
+    rightPanelOpen: boolean;
+    desktopOpenSections: Record<RightToolSectionKey, boolean>;
+    focusedDesktopTool: RightToolSectionKey;
+  } | null>(null);
+  const startInteractiveTutorialRef = useRef<(() => void) | null>(null);
+
   const [toast, setToast] = useState<{
     message: string;
     visible: boolean;
@@ -573,6 +604,15 @@ export const App: React.FC = () => {
   const [userPresets, setUserPresets] = useState<PresetRecord[]>(() =>
     loadUserPresetsFromLocalStorage()
   );
+  const [favoritePresetIds, setFavoritePresetIds] = useState<string[]>(() =>
+    loadFavoritePresetIdsFromLocalStorage()
+  );
+  const [activePresetId, setActivePresetId] = useState<string | null>(null);
+  const activePresetIdRef = useRef<string | null>(null);
+  const [presetAmount, setPresetAmount] = useState<number>(100);
+  const presetAmountRef = useRef<number>(100);
+  const presetBaseStateRef = useRef<EditState | null>(null);
+  const isPresetCommitRef = useRef(false);
   const allPresets = useMemo(() => [...userPresets, ...BUILTIN_PRESETS], [userPresets]);
   const [copiedEdits, setCopiedEdits] = useState<CopiedEditsPayload | null>(null);
 
@@ -1696,8 +1736,8 @@ export const App: React.FC = () => {
         if (!alive) return;
         setSplashVisible(false);
         try {
-          if (localStorage.getItem(ONBOARDING_STORAGE_KEY) !== '1') {
-            setOnboardingOpen(true);
+          if (localStorage.getItem(TUTORIAL_DONE_STORAGE_KEY) !== '1') {
+            startInteractiveTutorialRef.current?.();
           }
         } catch {
           // ignore
@@ -2883,12 +2923,23 @@ export const App: React.FC = () => {
 
   const commitHistoryStep = useCallback(
     (explicitLabel?: string, nextStateOverride?: EditState) => {
+      const isPresetCommit = isPresetCommitRef.current;
+      isPresetCommitRef.current = false;
+
       const next = cloneEditState(nextStateOverride || editStateRef.current);
       const stack = historyStackRef.current;
       const idx = historyIndexRef.current;
       const currentEntry = idx >= 0 && idx < stack.length ? stack[idx] : null;
       if (currentEntry && areEditStatesEqual(currentEntry.state, next)) {
         return;
+      }
+
+      if (!isPresetCommit && (activePresetIdRef.current !== null || presetBaseStateRef.current !== null)) {
+        activePresetIdRef.current = null;
+        setActivePresetId(null);
+        presetAmountRef.current = 100;
+        setPresetAmount(100);
+        presetBaseStateRef.current = null;
       }
 
       const prevState = currentEntry ? currentEntry.state : null;
@@ -2913,6 +2964,12 @@ export const App: React.FC = () => {
   );
 
   const resetHistoryForLoadedPhoto = useCallback((initialState: EditState) => {
+    activePresetIdRef.current = null;
+    setActivePresetId(null);
+    presetAmountRef.current = 100;
+    setPresetAmount(100);
+    presetBaseStateRef.current = null;
+
     const entry: HistoryEntry = {
       label: doesEditStateHaveEdits(initialState) ? 'Loaded edits' : 'Original',
       timestamp: Date.now(),
@@ -2965,6 +3022,11 @@ export const App: React.FC = () => {
     (idx: number) => {
       const stack = historyStackRef.current;
       if (idx < 0 || idx >= stack.length) return;
+      activePresetIdRef.current = null;
+      setActivePresetId(null);
+      presetAmountRef.current = 100;
+      setPresetAmount(100);
+      presetBaseStateRef.current = null;
       historyIndexRef.current = idx;
       setHistoryIndex(idx);
       applyEditStateFromHistory(stack[idx].state);
@@ -3123,6 +3185,209 @@ export const App: React.FC = () => {
       requestAnimationFrame(() => renderPreviewNow(false));
     },
     [renderPreviewNow, syncPendingBaselinesFromState]
+  );
+
+  // ---- Interactive Tutorial Lifecycle & Auto-Navigation ----
+  const syncUiForTutorialStep = useCallback((index: number) => {
+    const step = TUTORIAL_STEPS[index];
+    if (!step) return;
+
+    const openEditorTool = (key: RightToolSectionKey, extraDesktopKeys: RightToolSectionKey[] = []) => {
+      setSettingsOpen(false);
+      setActiveView('editor');
+      setIsMaximized(false);
+      isMaximizedRef.current = false;
+      setPhonePanelHidden(false);
+      phonePanelHiddenRef.current = false;
+
+      if (viewportTierRef.current === 'phone') {
+        activeTabRef.current = key;
+        setActiveTab(key);
+        phoneSheetStateRef.current = 'half';
+        setPhoneSheetState('half');
+      } else {
+        setRightPanelOpen(true);
+        setTutorialTabletMode('tools');
+        const nextMap = { ...desktopOpenSectionsRef.current, [key]: true };
+        extraDesktopKeys.forEach((k) => {
+          nextMap[k] = true;
+        });
+        desktopOpenSectionsRef.current = nextMap;
+        setDesktopOpenSections(nextMap);
+        focusedDesktopToolRef.current = key;
+        setFocusedDesktopTool(key);
+        setTutorialRightSection(key);
+      }
+    };
+
+    switch (step.id) {
+      case 'welcome':
+        setSettingsOpen(false);
+        setTutorialRightSection(null);
+        setTutorialLeftSection(null);
+        break;
+      case 'import':
+      case 'library':
+        setSettingsOpen(false);
+        setActiveView('library');
+        break;
+      case 'preview':
+        setSettingsOpen(false);
+        setActiveView('editor');
+        setIsMaximized(false);
+        isMaximizedRef.current = false;
+        setPhonePanelHidden(false);
+        phonePanelHiddenRef.current = false;
+        if (viewportTierRef.current === 'phone') {
+          phoneSheetStateRef.current = 'collapsed';
+          setPhoneSheetState('collapsed');
+        }
+        break;
+      case 'light':
+        openEditorTool('light');
+        break;
+      case 'color':
+        openEditorTool('color');
+        break;
+      case 'crop-geometry':
+        openEditorTool('crop');
+        break;
+      case 'presets':
+        setSettingsOpen(false);
+        setActiveView('editor');
+        setIsMaximized(false);
+        isMaximizedRef.current = false;
+        setPhonePanelHidden(false);
+        phonePanelHiddenRef.current = false;
+        if (viewportTierRef.current === 'phone') {
+          activeTabRef.current = 'presets';
+          setActiveTab('presets');
+          phoneSheetStateRef.current = 'half';
+          setPhoneSheetState('half');
+        } else if (viewportTierRef.current === 'tablet') {
+          setRightPanelOpen(true);
+          setTutorialTabletMode('presets');
+        } else {
+          setLeftPanelOpen(true);
+          setTutorialLeftSection('presets');
+        }
+        break;
+      case 'hsl-curve':
+        openEditorTool('hsl', ['curve']);
+        break;
+      case 'masks-spots':
+        openEditorTool('masks');
+        break;
+      case 'detail-effects-grading':
+        openEditorTool('detail');
+        break;
+      case 'undo-history-apply':
+        setSettingsOpen(false);
+        setActiveView('editor');
+        setIsMaximized(false);
+        isMaximizedRef.current = false;
+        setPhonePanelHidden(false);
+        phonePanelHiddenRef.current = false;
+        break;
+      case 'text':
+        openEditorTool('text');
+        break;
+      case 'export':
+        setSettingsOpen(false);
+        setActiveView('editor');
+        setIsMaximized(false);
+        isMaximizedRef.current = false;
+        break;
+      case 'backup-finish':
+        setSettingsOpen(true);
+        window.setTimeout(() => {
+          document.getElementById('settings-account-section')?.scrollIntoView({
+            behavior: 'auto',
+            block: 'center',
+          });
+        }, 50);
+        window.setTimeout(() => {
+          document.getElementById('settings-account-section')?.scrollIntoView({
+            behavior: 'auto',
+            block: 'center',
+          });
+        }, 160);
+        break;
+      default:
+        break;
+    }
+
+    requestAnimationFrame(() => renderPreviewNow(false));
+  }, [renderPreviewNow]);
+
+  const startInteractiveTutorial = useCallback(() => {
+    setEditorMenuOpen(false);
+    setZoomPopoverOpen(false);
+    setSettingsOpen(false);
+
+    tutorialSnapshotRef.current = {
+      activeView,
+      activeTab: activeTabRef.current,
+      phoneSheetState: phoneSheetStateRef.current,
+      phonePanelHidden: phonePanelHiddenRef.current,
+      isMaximized: isMaximizedRef.current,
+      leftPanelOpen,
+      rightPanelOpen,
+      desktopOpenSections: { ...desktopOpenSectionsRef.current },
+      focusedDesktopTool: focusedDesktopToolRef.current,
+    };
+
+    setTutorialLeftSection(null);
+    setTutorialRightSection(null);
+    setTutorialTabletMode(null);
+    setTutorialStepIndex(0);
+    setTutorialOpen(true);
+  }, [activeView, leftPanelOpen, rightPanelOpen]);
+  startInteractiveTutorialRef.current = startInteractiveTutorial;
+
+  const closeInteractiveTutorial = useCallback(() => {
+    try {
+      localStorage.setItem(TUTORIAL_DONE_STORAGE_KEY, '1');
+    } catch {
+      // ignore
+    }
+
+    setTutorialOpen(false);
+    setSettingsOpen(false);
+    setTutorialLeftSection(null);
+    setTutorialRightSection(null);
+    setTutorialTabletMode(null);
+
+    const snap = tutorialSnapshotRef.current;
+    tutorialSnapshotRef.current = null;
+    if (snap) {
+      setActiveView(snap.activeView);
+      activeTabRef.current = snap.activeTab;
+      setActiveTab(snap.activeTab);
+      phoneSheetStateRef.current = snap.phoneSheetState;
+      setPhoneSheetState(snap.phoneSheetState);
+      phonePanelHiddenRef.current = snap.phonePanelHidden;
+      setPhonePanelHidden(snap.phonePanelHidden);
+      isMaximizedRef.current = snap.isMaximized;
+      setIsMaximized(snap.isMaximized);
+      setLeftPanelOpen(snap.leftPanelOpen);
+      setRightPanelOpen(snap.rightPanelOpen);
+      desktopOpenSectionsRef.current = snap.desktopOpenSections;
+      setDesktopOpenSections(snap.desktopOpenSections);
+      focusedDesktopToolRef.current = snap.focusedDesktopTool;
+      setFocusedDesktopTool(snap.focusedDesktopTool);
+    }
+
+    requestAnimationFrame(() => renderPreviewNow(false));
+  }, [renderPreviewNow]);
+
+  const goToTutorialStep = useCallback(
+    (nextIdx: number) => {
+      const clamped = Math.max(0, Math.min(TUTORIAL_STEPS.length - 1, nextIdx));
+      setTutorialStepIndex(clamped);
+      syncUiForTutorialStep(clamped);
+    },
+    [syncUiForTutorialStep]
   );
 
   // ---- Load Photo into Editor ----
@@ -6384,6 +6649,7 @@ export const App: React.FC = () => {
         }}
         onImportClick={triggerImportPicker}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenTutorial={startInteractiveTutorial}
         onDismissBackupReminder={() => setBackupReminderDismissed(true)}
         onSelectAlbum={(albumId) => {
           setActiveAlbumId(albumId);
@@ -6962,11 +7228,20 @@ export const App: React.FC = () => {
           />
         );
 
+        const canResetPreset =
+          activePresetId !== null ||
+          !areEditStatesEqual(editState, resetPresetAdjustmentsOnEditState(editState));
+
         const sharedPresetsNode = (
           <PresetsPanel
             active={showDesktopOrTablet || activeTab === 'presets'}
             disabled={!hasPhoto}
-            presets={allPresets}
+            builtinPresets={BUILTIN_PRESETS}
+            userPresets={userPresets}
+            favoriteIds={favoritePresetIds}
+            activePresetId={activePresetId}
+            presetAmount={presetAmount}
+            canResetPreset={canResetPreset}
             editState={editState}
             presetThumbSourceCanvas={presetThumbCanvasRef.current}
             presetThumbVersion={presetThumbVersion}
@@ -6974,12 +7249,77 @@ export const App: React.FC = () => {
             onSavePresetClick={() => setSavePresetOpen(true)}
             onApplyPreset={(preset) => {
               commitAllDirtyPendingTools({ silent: true, clearOverlay: false });
-              const next = applyPresetToEditState(editStateRef.current, preset);
+              const baseState =
+                activePresetIdRef.current && presetBaseStateRef.current
+                  ? presetBaseStateRef.current
+                  : cloneEditState(editStateRef.current);
+              presetBaseStateRef.current = baseState;
+              activePresetIdRef.current = preset.id;
+              setActivePresetId(preset.id);
+              presetAmountRef.current = 100;
+              setPresetAmount(100);
+
+              const next = applyPresetToEditState(baseState, preset, 100);
               editStateRef.current = next;
               setEditState(next);
               syncPendingBaselinesFromState(next);
               renderPreviewNow(false);
+              isPresetCommitRef.current = true;
               commitHistoryStep(`Preset: ${preset.name}`, next);
+            }}
+            onPresetAmountInput={(amount) => {
+              const targetId = activePresetIdRef.current;
+              const baseState = presetBaseStateRef.current;
+              if (!targetId || !baseState) return;
+              const preset = allPresets.find((p) => p.id === targetId);
+              if (!preset) return;
+              const clamped = Math.max(0, Math.min(100, Math.round(amount)));
+              presetAmountRef.current = clamped;
+              setPresetAmount(clamped);
+              const next = applyPresetToEditState(baseState, preset, clamped);
+              editStateRef.current = next;
+              setEditState(next);
+              syncPendingBaselinesFromState(next);
+              schedulePreviewRender(true);
+            }}
+            onPresetAmountCommit={() => {
+              const targetId = activePresetIdRef.current;
+              const preset = targetId ? allPresets.find((p) => p.id === targetId) : null;
+              schedulePreviewRender(false);
+              if (preset) {
+                isPresetCommitRef.current = true;
+                commitHistoryStep(
+                  `Preset: ${preset.name} (${presetAmountRef.current}%)`,
+                  editStateRef.current
+                );
+              }
+            }}
+            onResetPreset={() => {
+              commitAllDirtyPendingTools({ silent: true, clearOverlay: false });
+              const next = presetBaseStateRef.current
+                ? cloneEditState(presetBaseStateRef.current)
+                : resetPresetAdjustmentsOnEditState(editStateRef.current);
+              activePresetIdRef.current = null;
+              setActivePresetId(null);
+              presetAmountRef.current = 100;
+              setPresetAmount(100);
+              presetBaseStateRef.current = null;
+              editStateRef.current = next;
+              setEditState(next);
+              syncPendingBaselinesFromState(next);
+              renderPreviewNow(false);
+              commitHistoryStep('Reset Preset', next);
+              showToast('Preset effect removed', 1500);
+            }}
+            onToggleFavorite={(presetId) => {
+              setFavoritePresetIds((prev) => {
+                const exists = prev.includes(presetId);
+                const next = exists
+                  ? prev.filter((id) => id !== presetId)
+                  : [presetId, ...prev];
+                saveFavoritePresetIdsToLocalStorage(next);
+                return next;
+              });
             }}
             onDeleteCustomPreset={(preset) => {
               setConfirmModal({
@@ -6992,6 +7332,19 @@ export const App: React.FC = () => {
                   const next = userPresets.filter((p) => p.id !== preset.id);
                   setUserPresets(next);
                   saveUserPresetsToLocalStorage(next);
+                  setFavoritePresetIds((prev) => {
+                    if (!prev.includes(preset.id)) return prev;
+                    const cleaned = prev.filter((id) => id !== preset.id);
+                    saveFavoritePresetIdsToLocalStorage(cleaned);
+                    return cleaned;
+                  });
+                  if (activePresetIdRef.current === preset.id) {
+                    activePresetIdRef.current = null;
+                    setActivePresetId(null);
+                    presetAmountRef.current = 100;
+                    setPresetAmount(100);
+                    presetBaseStateRef.current = null;
+                  }
                   scheduleCloudSync(3000);
                   showToast(`Deleted "${preset.name}"`);
                 },
@@ -7097,6 +7450,9 @@ export const App: React.FC = () => {
             focusedDesktopTool={focusedDesktopTool}
             desktopOpenSections={desktopOpenSections}
             hasPendingForTab={hasPendingForTab}
+            tutorialLeftSection={tutorialLeftSection}
+            tutorialRightSection={tutorialRightSection}
+            tutorialTabletMode={tutorialTabletMode}
             activePhotoRating={activePhotoMeta?.rating || 0}
             activePhotoId={activePhotoMeta?.id || null}
             albums={albums}
@@ -7174,6 +7530,7 @@ export const App: React.FC = () => {
               setEditorMenuOpen(false);
               setSettingsOpen(true);
             }}
+            onOpenTutorial={startInteractiveTutorial}
             onExport={() => void handleExportSinglePhoto()}
             onCancelWbEyedropper={() => {
               setIsWbEyedropperActive(false);
@@ -7404,6 +7761,7 @@ export const App: React.FC = () => {
         }}
         onDeleteCloudData={handleDeleteCloudData}
         onClose={() => setSettingsOpen(false)}
+        onOpenTutorial={startInteractiveTutorial}
         onUpdateSettings={(next) => {
           const prevOriginals = settingsRef.current.cloudBackupOriginals;
           const prevWifi = settingsRef.current.cloudWifiOnly;
@@ -7721,6 +8079,15 @@ export const App: React.FC = () => {
           showToast('Backup downloaded');
         }}
         onCancel={() => setBackupSavePrompt(null)}
+      />
+
+      <TutorialOverlay
+        open={tutorialOpen}
+        stepIndex={tutorialStepIndex}
+        onBack={() => goToTutorialStep(tutorialStepIndex - 1)}
+        onNext={() => goToTutorialStep(tutorialStepIndex + 1)}
+        onSkip={closeInteractiveTutorial}
+        onFinish={closeInteractiveTutorial}
       />
 
       <Toast message={toast.message} visible={toast.visible} variant={toast.variant} />

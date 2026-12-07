@@ -81,6 +81,7 @@ export const MasksPanel: React.FC<MasksPanelProps> = ({
       className={active ? 'tab-panel' : 'tab-panel is-hidden'}
       id="panel-masks"
       data-panel="masks"
+      data-tutorial="masks-spots"
       aria-label="Local adjustment masks"
     >
       <div className="masks-controls">

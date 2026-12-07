@@ -301,12 +301,37 @@ export interface AlbumRecord {
   updatedAt?: number;
 }
 
+export type PresetCategory =
+  | 'Portrait'
+  | 'Landscape'
+  | 'Black & White'
+  | 'Film & Vintage'
+  | 'Cinematic'
+  | 'Creative'
+  | 'Classic';
+
+export interface PresetSettings
+  extends Omit<Partial<EditState>, 'hsl' | 'curve' | 'grading'> {
+  hsl?: Partial<Record<HslColorKey, Partial<HslChannelState>>>;
+  curve?: Partial<CurveState>;
+  grading?: {
+    shadows?: Partial<GradingWheel>;
+    midtones?: Partial<GradingWheel>;
+    highlights?: Partial<GradingWheel>;
+    global?: Partial<GradingWheel>;
+    blending?: number;
+    balance?: number;
+  };
+}
+
 export interface PresetRecord {
   id: string;
   name: string;
+  category?: PresetCategory;
   builtIn?: boolean;
   createdAt?: number;
-  values: Partial<EditState>;
+  settings?: PresetSettings;
+  values?: Partial<EditState>;
 }
 
 export interface HistoryEntry {

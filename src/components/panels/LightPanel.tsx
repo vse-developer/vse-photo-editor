@@ -37,6 +37,7 @@ export const LightPanel: React.FC<LightPanelProps> = ({
       className={active ? 'tab-panel' : 'tab-panel is-hidden'}
       id="panel-light"
       data-panel="light"
+      data-tutorial="light"
       aria-label="Light adjustments"
     >
       <div className="light-auto-row">

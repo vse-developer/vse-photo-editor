@@ -160,6 +160,7 @@ export const TextPanel: React.FC<TextPanelProps> = ({
       className={active ? 'tab-panel' : 'tab-panel is-hidden'}
       id="panel-text"
       data-panel="text"
+      data-tutorial="text"
       aria-label="Text layers and typography"
     >
       <div className="text-controls">

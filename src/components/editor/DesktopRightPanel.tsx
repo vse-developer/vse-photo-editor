@@ -54,6 +54,8 @@ interface DesktopRightPanelProps {
   onInteractSection: (key: RightToolSectionKey) => void;
   onApplySection: (key: RightToolSectionKey) => void;
   onCancelSection: (key: PendingToolKey) => void;
+  tutorialFocusSectionKey?: RightToolSectionKey | null;
+  tutorialTabletMode?: 'tools' | 'presets' | 'snapshots' | 'history' | null;
 }
 
 /**
@@ -80,10 +82,26 @@ export const DesktopRightPanel: React.FC<DesktopRightPanelProps> = ({
   onInteractSection,
   onApplySection,
   onCancelSection,
+  tutorialFocusSectionKey,
+  tutorialTabletMode,
 }) => {
   // On tablets (768–1023px), Left panel isn't shown, so offer Presets/Snapshots/History modes cleanly
   const [tabletMode, setTabletMode] = useState<'tools' | 'presets' | 'snapshots' | 'history'>('tools');
   const sectionRefs = useRef<Partial<Record<RightToolSectionKey, HTMLElement | null>>>({});
+
+  React.useEffect(() => {
+    if (tutorialTabletMode) {
+      setTabletMode(tutorialTabletMode);
+    }
+  }, [tutorialTabletMode]);
+
+  React.useEffect(() => {
+    if (!tutorialFocusSectionKey) return;
+    if (isTabletOnly) setTabletMode('tools');
+    window.setTimeout(() => {
+      sectionRefs.current[tutorialFocusSectionKey]?.scrollIntoView({ behavior: 'auto', block: 'start' });
+    }, 60);
+  }, [tutorialFocusSectionKey, isTabletOnly]);
 
   const handleRailToolClick = (key: RightToolSectionKey) => {
     if (isTabletOnly && tabletMode !== 'tools') {

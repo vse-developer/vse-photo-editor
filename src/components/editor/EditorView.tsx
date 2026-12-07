@@ -50,6 +50,9 @@ interface EditorViewProps {
   focusedDesktopTool: RightToolSectionKey;
   desktopOpenSections: Record<RightToolSectionKey, boolean>;
   hasPendingForTab: (tab: EditorTabKey) => boolean;
+  tutorialLeftSection?: 'library' | 'presets' | 'snapshots' | 'history' | null;
+  tutorialRightSection?: RightToolSectionKey | null;
+  tutorialTabletMode?: 'tools' | 'presets' | 'snapshots' | 'history' | null;
   activePhotoRating: number;
   activePhotoId: string | null;
   albums: AlbumRecord[];
@@ -98,6 +101,7 @@ interface EditorViewProps {
   onPasteEdits: () => void;
   onImportNewPhoto: () => void;
   onOpenSettings: () => void;
+  onOpenTutorial: () => void;
   onExport: () => void;
   onCancelWbEyedropper: () => void;
   onToggleZoomPopover: () => void;
@@ -176,6 +180,9 @@ export const EditorView: React.FC<EditorViewProps> = ({
   focusedDesktopTool,
   desktopOpenSections,
   hasPendingForTab,
+  tutorialLeftSection,
+  tutorialRightSection,
+  tutorialTabletMode,
   activePhotoRating,
   activePhotoId,
   albums,
@@ -224,6 +231,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
   onPasteEdits,
   onImportNewPhoto,
   onOpenSettings,
+  onOpenTutorial,
   onExport,
   onCancelWbEyedropper,
   onToggleZoomPopover,
@@ -306,6 +314,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
         onPasteEdits={onPasteEdits}
         onImportNewPhoto={onImportNewPhoto}
         onOpenSettings={onOpenSettings}
+        onOpenTutorial={onOpenTutorial}
         onExport={onExport}
       />
 
@@ -322,6 +331,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
             thumbUrls={thumbUrls}
             onSelectAlbum={onSelectAlbum}
             onSelectPhoto={onSelectPhotoFromLeftPanel}
+            tutorialFocusKey={tutorialLeftSection}
             presetsContent={presetsPanelNode}
             snapshotsContent={snapshotsPanelNode}
             historyContent={historyPanelNode}
@@ -447,6 +457,8 @@ export const EditorView: React.FC<EditorViewProps> = ({
             onInteractSection={onInteractDesktopSection}
             onApplySection={onApplyDesktopSection}
             onCancelSection={onCancelDesktopSection}
+            tutorialFocusSectionKey={tutorialRightSection}
+            tutorialTabletMode={tutorialTabletMode}
           />
         )}
       </div>
