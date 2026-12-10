@@ -55,15 +55,19 @@
     uniform float uHasCurve;
     uniform sampler2D uCurveLut;
 
-    // Gradient Masks (maximum 5 local adjustments)
+    // Local Masks (maximum 8 local adjustments: Linear, Radial, Brush, and AI masks)
     uniform float uMaskCount;
     uniform float uAspect;
     uniform float uShowMaskIndex;
+    uniform vec3 uShowMaskColor;
+    uniform vec2 uTexelStep;
     uniform sampler2D uBrushAtlas;
-    uniform vec4 uMaskGeom[5];   // Linear: (x1, y1, x2, y2), Radial: (cx, cy, rx, ry), Brush: (slot, halfTexelY, halfTexelX, 0)
-    uniform vec4 uMaskExtra[5];  // (angle, featherNorm, invert, type: 0=linear, 1=radial, 2=brush)
-    uniform vec3 uMaskAdjA[5];   // (exposure, contrast, highlights) normalized -1..1
-    uniform vec3 uMaskAdjB[5];   // (shadows, temperature, saturation) normalized -1..1
+    uniform vec4 uMaskGeom[8];   // Linear: (x1, y1, x2, y2), Radial: (cx, cy, rx, ry), Raster: (slot, halfTexelY, halfTexelX, 0)
+    uniform vec4 uMaskExtra[8];  // (angle, featherNorm, invert, type: 0=linear, 1=radial, 2=raster)
+    uniform vec3 uMaskAdjA[8];   // (exposure, contrast, highlights) normalized -1..1
+    uniform vec3 uMaskAdjB[8];   // (shadows, temperature, saturation) normalized -1..1
+    uniform vec3 uMaskAdjC[8];   // (tint, clarity, dehaze) normalized -1..1
+    uniform vec3 uMaskAdjD[8];   // (sharpen, noise, visible [0|1]) normalized 0..1
 
     // Spot Removal (up to 20 spots, applied FIRST before all other adjustments)
     uniform float uSpotCount;
@@ -148,15 +152,15 @@
 
     float computeMaskWeight(vec2 imgUv, vec4 geom, vec4 extra) {
       if (extra.w >= 1.5) {
-        // Brush mask: sample from 5-slot grayscale alpha atlas (1/4 preview resolution)
+        // Raster mask (Brush or AI mask): sample from 8-slot grayscale alpha atlas
         float slot = floor(geom.x + 0.5);
         float halfTexelY = geom.y;
         float halfTexelX = geom.z;
         float u = clamp(imgUv.x, halfTexelX, 1.0 - halfTexelX);
         float v = clamp(imgUv.y, 0.0, 1.0);
-        float minBandV = slot / 5.0 + halfTexelY;
-        float maxBandV = (slot + 1.0) / 5.0 - halfTexelY;
-        float bandV = clamp((slot + v) / 5.0, minBandV, maxBandV);
+        float minBandV = slot / 8.0 + halfTexelY;
+        float maxBandV = (slot + 1.0) / 8.0 - halfTexelY;
+        float bandV = clamp((slot + v) / 8.0, minBandV, maxBandV);
         return texture2D(uBrushAtlas, vec2(u, bandV)).r;
       }
 
@@ -189,7 +193,7 @@
       }
     }
 
-    vec3 applyMaskLocalAdjust(vec3 baseC, vec3 adjA, vec3 adjB) {
+    vec3 applyMaskLocalAdjust(vec3 baseC, vec3 adjA, vec3 adjB, vec3 adjC, vec3 adjD, vec2 texUv) {
       vec3 c = baseC;
       // Exposure (-2 to +2 stops)
       if (adjA.x != 0.0) {
@@ -212,17 +216,63 @@
         }
         c = clamp(c, 0.0, 1.0);
       }
-      // Temperature
-      if (adjB.y != 0.0) {
-        c.r += adjB.y * 0.18;
-        c.g += adjB.y * 0.03;
-        c.b -= adjB.y * 0.18;
+      // Temperature & Tint
+      if (adjB.y != 0.0 || adjC.x != 0.0) {
+        c.r += adjB.y * 0.18 + adjC.x * 0.10;
+        c.g += adjB.y * 0.03 - adjC.x * 0.16;
+        c.b -= adjB.y * 0.18 - adjC.x * 0.10;
         c = clamp(c, 0.0, 1.0);
       }
       // Saturation
       if (adjB.z != 0.0) {
         float luma = getLuminance(c);
         c = clamp(mix(vec3(luma), c, 1.0 + adjB.z), 0.0, 1.0);
+      }
+      // Local Clarity, Dehaze, Sharpness & Noise Reduction
+      if (abs(adjC.y) > 0.001 || abs(adjC.z) > 0.001 || adjD.x > 0.001 || adjD.y > 0.001) {
+        vec3 origCenter = texture2D(uTexture, texUv).rgb;
+        vec2 fStep = uTexelStep * 1.4;
+        vec3 avgFine = (
+          texture2D(uTexture, clamp(texUv + vec2(fStep.x, 0.0), 0.0, 1.0)).rgb +
+          texture2D(uTexture, clamp(texUv - vec2(fStep.x, 0.0), 0.0, 1.0)).rgb +
+          texture2D(uTexture, clamp(texUv + vec2(0.0, fStep.y), 0.0, 1.0)).rgb +
+          texture2D(uTexture, clamp(texUv - vec2(0.0, fStep.y), 0.0, 1.0)).rgb
+        ) * 0.25;
+        vec2 wStep = uTexelStep * 4.0;
+        vec3 avgWide = (
+          texture2D(uTexture, clamp(texUv + vec2(wStep.x, wStep.y), 0.0, 1.0)).rgb +
+          texture2D(uTexture, clamp(texUv + vec2(-wStep.x, wStep.y), 0.0, 1.0)).rgb +
+          texture2D(uTexture, clamp(texUv + vec2(wStep.x, -wStep.y), 0.0, 1.0)).rgb +
+          texture2D(uTexture, clamp(texUv - vec2(wStep.x, wStep.y), 0.0, 1.0)).rgb
+        ) * 0.25;
+
+        if (adjD.y > 0.001) {
+          float yNow = getLuminance(c);
+          float ySmooth = yNow + (getLuminance(avgFine) - getLuminance(origCenter));
+          float diffY = abs(yNow - ySmooth);
+          float nrW = clamp(adjD.y * 0.85 * exp(-(diffY * diffY) / 0.006), 0.0, 0.90);
+          vec3 smoothedC = clamp(c + (avgFine - origCenter), 0.0, 1.0);
+          c = mix(c, smoothedC, nrW);
+        }
+        if (abs(adjC.z) > 0.001) {
+          if (adjC.z > 0.0) {
+            float haze = mix(min(avgWide.r, min(avgWide.g, avgWide.b)), getLuminance(avgWide), 0.2);
+            float t = max(0.28, 1.0 - adjC.z * 0.65 * clamp(haze * 1.1, 0.0, 1.0));
+            c = clamp((c - vec3(0.92, 0.94, 0.97) * (1.0 - t)) / t, 0.0, 1.0);
+          } else {
+            c = clamp(mix(c, vec3(0.86, 0.89, 0.94), (-adjC.z) * 0.55), 0.0, 1.0);
+          }
+        }
+        if (abs(adjC.y) > 0.001) {
+          float lumC = getLuminance(c);
+          float wMid = clamp(4.0 * lumC * (1.0 - lumC), 0.0, 1.0);
+          vec3 hiWide = origCenter - avgWide;
+          c = clamp(c + hiWide * (adjC.y * 0.72 * (0.25 + 0.75 * wMid)), 0.0, 1.0);
+        }
+        if (adjD.x > 0.001) {
+          float lumDiff = getLuminance(origCenter - avgFine);
+          c = clamp(c + vec3(clamp(lumDiff * adjD.x * 1.35, -0.35, 0.35)), 0.0, 1.0);
+        }
       }
       return c;
     }
@@ -554,19 +604,28 @@
         c = clamp(c, 0.0, 1.0);
       }
 
-      // 10. Local Gradient Masks (up to 5 Linear or Radial masks)
+      // 10. Local Masks (up to 8 Linear, Radial, Brush, or AI masks)
       if (uMaskCount > 0.5) {
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < 8; i++) {
           if (float(i) < uMaskCount) {
             float w = computeMaskWeight(globalImgUv, uMaskGeom[i], uMaskExtra[i]);
             vec3 aA = uMaskAdjA[i];
             vec3 aB = uMaskAdjB[i];
-            if (w > 0.0001 && (any(notEqual(aA, vec3(0.0))) || any(notEqual(aB, vec3(0.0))))) {
-              vec3 localC = applyMaskLocalAdjust(c, aA, aB);
+            vec3 aC = uMaskAdjC[i];
+            vec3 aD = uMaskAdjD[i];
+            bool isVisible = aD.z > 0.5;
+            bool hasEdits =
+              any(notEqual(aA, vec3(0.0))) ||
+              any(notEqual(aB, vec3(0.0))) ||
+              any(notEqual(aC, vec3(0.0))) ||
+              aD.x > 0.0001 ||
+              aD.y > 0.0001;
+            if (isVisible && w > 0.0001 && hasEdits) {
+              vec3 localC = applyMaskLocalAdjust(c, aA, aB, aC, aD, vTexCoord);
               c = mix(c, localC, w);
             }
             if (uShowMaskIndex >= -0.5 && abs(float(i) - uShowMaskIndex) < 0.25) {
-              c = mix(c, vec3(0.95, 0.14, 0.14), w * 0.58);
+              c = mix(c, uShowMaskColor, w * 0.52);
             }
           }
         }
@@ -1136,28 +1195,95 @@
     return lut;
   }
 
-  const MAX_MASKS = 5;
+  const MAX_MASKS = 8;
+  const AI_MASK_TYPE_SET = new Set([
+    'ai_subject',
+    'ai_background',
+    'ai_sky',
+    'ai_people',
+    'ai_skin',
+    'ai_tap'
+  ]);
+  const AI_MASK_TITLE_MAP = {
+    ai_subject: 'Subject',
+    ai_background: 'Background',
+    ai_sky: 'Sky',
+    ai_people: 'People',
+    ai_skin: 'Skin',
+    ai_tap: 'Tap Selection'
+  };
+
+  function isAiMaskType(type) {
+    return typeof type === 'string' && AI_MASK_TYPE_SET.has(type);
+  }
+
+  function isRasterMaskType(type) {
+    return type === 'brush' || isAiMaskType(type);
+  }
+
   const MASK_ADJUST_KEYS = [
     'exposure',
     'contrast',
     'highlights',
     'shadows',
     'temperature',
-    'saturation'
+    'tint',
+    'saturation',
+    'clarity',
+    'dehaze',
+    'sharpen',
+    'noise'
   ];
 
+  function copyUint8Flexible(raw, expectedLen) {
+    if (!raw || expectedLen <= 0) return new Uint8Array(expectedLen);
+    if (raw instanceof Uint8Array && raw.length === expectedLen) {
+      return new Uint8Array(raw);
+    }
+    if (ArrayBuffer.isView(raw) && raw.length === expectedLen) {
+      return new Uint8Array(raw);
+    }
+    if (Array.isArray(raw) && raw.length === expectedLen) {
+      return Uint8Array.from(raw);
+    }
+    if (typeof raw === 'object' && raw.length === expectedLen) {
+      const restored = new Uint8Array(expectedLen);
+      for (let k = 0; k < expectedLen; k += 1) {
+        restored[k] = Number(raw[k]) || 0;
+      }
+      return restored;
+    }
+    return new Uint8Array(expectedLen);
+  }
+
+  function resolveValidMaskType(type) {
+    if (type === 'radial' || type === 'brush' || isAiMaskType(type)) return type;
+    return 'linear';
+  }
+
   function createDefaultMask(type, id, brushDims) {
-    const resolvedType =
-      type === 'radial' ? 'radial' : type === 'brush' ? 'brush' : 'linear';
+    const resolvedType = resolveValidMaskType(type);
+    const defaultName =
+      (brushDims && typeof brushDims.name === 'string' && brushDims.name.trim()) ||
+      AI_MASK_TITLE_MAP[resolvedType] ||
+      (resolvedType === 'radial' ? 'Radial' : resolvedType === 'brush' ? 'Brush' : 'Linear');
+    const isVisible = brushDims && typeof brushDims.visible === 'boolean' ? brushDims.visible : true;
     const base = {
       id: id || `mask_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       type: resolvedType,
+      name: defaultName,
+      visible: isVisible,
       exposure: 0,
       contrast: 0,
       highlights: 0,
       shadows: 0,
       temperature: 0,
-      saturation: 0
+      tint: 0,
+      saturation: 0,
+      clarity: 0,
+      dehaze: 0,
+      sharpen: 0,
+      noise: 0
     };
     if (resolvedType === 'radial') {
       return {
@@ -1172,12 +1298,18 @@
       };
     }
     if (resolvedType === 'brush') {
-      const rawW = brushDims && typeof brushDims.width === 'number' && Number.isFinite(brushDims.width)
-        ? brushDims.width
-        : 256;
-      const rawH = brushDims && typeof brushDims.height === 'number' && Number.isFinite(brushDims.height)
-        ? brushDims.height
-        : 256;
+      const rawW =
+        brushDims && typeof brushDims.width === 'number' && Number.isFinite(brushDims.width)
+          ? brushDims.width
+          : brushDims && typeof brushDims.imageWidth === 'number' && Number.isFinite(brushDims.imageWidth)
+            ? brushDims.imageWidth
+            : 256;
+      const rawH =
+        brushDims && typeof brushDims.height === 'number' && Number.isFinite(brushDims.height)
+          ? brushDims.height
+          : brushDims && typeof brushDims.imageHeight === 'number' && Number.isFinite(brushDims.imageHeight)
+            ? brushDims.imageHeight
+            : 256;
       const mw = Math.max(16, Math.min(1024, Math.round(rawW)));
       const mh = Math.max(16, Math.min(1024, Math.round(rawH)));
       return {
@@ -1191,6 +1323,36 @@
         maskData: new Uint8Array(mw * mh)
       };
     }
+    if (isAiMaskType(resolvedType)) {
+      const rawW =
+        brushDims && typeof brushDims.width === 'number' && Number.isFinite(brushDims.width)
+          ? brushDims.width
+          : brushDims && typeof brushDims.imageWidth === 'number' && Number.isFinite(brushDims.imageWidth)
+            ? brushDims.imageWidth
+            : 256;
+      const rawH =
+        brushDims && typeof brushDims.height === 'number' && Number.isFinite(brushDims.height)
+          ? brushDims.height
+          : brushDims && typeof brushDims.imageHeight === 'number' && Number.isFinite(brushDims.imageHeight)
+            ? brushDims.imageHeight
+            : 256;
+      const mw = Math.max(16, Math.min(1024, Math.round(rawW)));
+      const mh = Math.max(16, Math.min(1024, Math.round(rawH)));
+      return {
+        ...base,
+        brushSize: 32,
+        feather: 10,
+        smoothEdges: 12,
+        invert: false,
+        maskWidth: mw,
+        maskHeight: mh,
+        maskVersion: 0,
+        maskData: new Uint8Array(mw * mh),
+        baseData: new Uint8Array(mw * mh),
+        personIndex: resolvedType === 'ai_people' ? 0 : undefined,
+        tapPoints: resolvedType === 'ai_tap' ? [] : undefined
+      };
+    }
     return {
       ...base,
       x1: 0.5,
@@ -1202,8 +1364,8 @@
 
   function sanitizeMask(mask, index) {
     if (!mask || typeof mask !== 'object') return null;
-    const type = mask.type === 'radial' ? 'radial' : mask.type === 'brush' ? 'brush' : 'linear';
-    const dims = type === 'brush'
+    const type = resolveValidMaskType(mask.type);
+    const dims = isRasterMaskType(type)
       ? { width: mask.maskWidth, height: mask.maskHeight }
       : null;
     const def = createDefaultMask(
@@ -1211,9 +1373,14 @@
       typeof mask.id === 'string' && mask.id ? mask.id : `mask_${index}`,
       dims
     );
+    if (typeof mask.name === 'string' && mask.name.trim()) {
+      def.name = mask.name.trim().slice(0, 40);
+    }
+    def.visible = mask.visible !== false;
     MASK_ADJUST_KEYS.forEach((key) => {
       if (typeof mask[key] === 'number' && Number.isFinite(mask[key])) {
-        def[key] = Math.max(-100, Math.min(100, mask[key]));
+        const minV = key === 'sharpen' || key === 'noise' ? 0 : -100;
+        def[key] = Math.max(minV, Math.min(100, mask[key]));
       }
     });
     if (type === 'radial') {
@@ -1240,19 +1407,40 @@
         def.maskVersion = mask.maskVersion;
       }
       const expectedLen = def.maskWidth * def.maskHeight;
-      if (mask.maskData instanceof Uint8Array && mask.maskData.length === expectedLen) {
-        def.maskData = new Uint8Array(mask.maskData);
-      } else if (ArrayBuffer.isView(mask.maskData) && mask.maskData.length === expectedLen) {
-        def.maskData = new Uint8Array(mask.maskData);
-      } else if (Array.isArray(mask.maskData) && mask.maskData.length === expectedLen) {
-        def.maskData = Uint8Array.from(mask.maskData);
-      } else if (mask.maskData && typeof mask.maskData === 'object' && mask.maskData.length === expectedLen) {
-        // Fallback for array-like / JSON-deserialized typed arrays
-        const restored = new Uint8Array(expectedLen);
-        for (let k = 0; k < expectedLen; k += 1) {
-          restored[k] = Number(mask.maskData[k]) || 0;
-        }
-        def.maskData = restored;
+      def.maskData = copyUint8Flexible(mask.maskData, expectedLen);
+    } else if (isAiMaskType(type)) {
+      if (typeof mask.brushSize === 'number' && Number.isFinite(mask.brushSize)) {
+        def.brushSize = Math.max(5, Math.min(100, mask.brushSize));
+      }
+      if (typeof mask.feather === 'number' && Number.isFinite(mask.feather)) {
+        def.feather = Math.max(0, Math.min(100, mask.feather));
+      }
+      if (typeof mask.smoothEdges === 'number' && Number.isFinite(mask.smoothEdges)) {
+        def.smoothEdges = Math.max(0, Math.min(100, mask.smoothEdges));
+      }
+      def.invert = Boolean(mask.invert);
+      if (typeof mask.maskVersion === 'number' && Number.isFinite(mask.maskVersion)) {
+        def.maskVersion = mask.maskVersion;
+      }
+      const expectedLen = def.maskWidth * def.maskHeight;
+      def.maskData = copyUint8Flexible(mask.maskData, expectedLen);
+      def.baseData = mask.baseData
+        ? copyUint8Flexible(mask.baseData, expectedLen)
+        : new Uint8Array(def.maskData);
+      if (mask.personLabels) {
+        def.personLabels = copyUint8Flexible(mask.personLabels, expectedLen);
+      }
+      if (typeof mask.personCount === 'number' && Number.isFinite(mask.personCount)) {
+        def.personCount = Math.max(0, Math.round(mask.personCount));
+      }
+      if (typeof mask.personIndex === 'number' && Number.isFinite(mask.personIndex)) {
+        def.personIndex = Math.round(mask.personIndex);
+      }
+      if (Array.isArray(mask.tapPoints)) {
+        def.tapPoints = mask.tapPoints
+          .filter((pt) => pt && typeof pt.x === 'number' && typeof pt.y === 'number' && Number.isFinite(pt.x) && Number.isFinite(pt.y))
+          .slice(0, 12)
+          .map((pt) => ({ x: clamp01(pt.x), y: clamp01(pt.y) }));
       }
     } else {
       if (typeof mask.x1 === 'number' && Number.isFinite(mask.x1)) def.x1 = mask.x1;
@@ -1299,7 +1487,7 @@
   }
 
   function computeMaskWeightJs(u, v, aspect, mask) {
-    if (mask.type === 'brush') {
+    if (isRasterMaskType(mask.type)) {
       return sampleBrushMaskBilinearJs(mask, u, v);
     }
     const px = u * aspect;
@@ -1335,13 +1523,15 @@
     return w;
   }
 
-  function packMaskUniforms(editState, geomBuf, extraBuf, adjABuf, adjBBuf, atlasW, atlasH) {
+  function packMaskUniforms(editState, geomBuf, extraBuf, adjABuf, adjBBuf, adjCBuf, adjDBuf, atlasW, atlasH) {
     const masks = Array.isArray(editState && editState.masks) ? editState.masks : [];
     const count = Math.min(MAX_MASKS, masks.length);
     geomBuf.fill(0);
     extraBuf.fill(0);
     adjABuf.fill(0);
     adjBBuf.fill(0);
+    adjCBuf.fill(0);
+    adjDBuf.fill(0);
 
     let hasBrush = false;
     const halfTexelX = atlasW > 0 ? 0.5 / atlasW : 0;
@@ -1352,7 +1542,7 @@
       if (!m) continue;
       const g4 = i * 4;
       const a3 = i * 3;
-      if (m.type === 'brush') {
+      if (isRasterMaskType(m.type)) {
         hasBrush = true;
         geomBuf[g4] = i;
         geomBuf[g4 + 1] = halfTexelY;
@@ -1387,6 +1577,12 @@
       adjBBuf[a3] = (m.shadows || 0) / 100;
       adjBBuf[a3 + 1] = (m.temperature || 0) / 100;
       adjBBuf[a3 + 2] = (m.saturation || 0) / 100;
+      adjCBuf[a3] = (m.tint || 0) / 100;
+      adjCBuf[a3 + 1] = (m.clarity || 0) / 100;
+      adjCBuf[a3 + 2] = (m.dehaze || 0) / 100;
+      adjDBuf[a3] = Math.max(0, m.sharpen || 0) / 100;
+      adjDBuf[a3 + 1] = Math.max(0, m.noise || 0) / 100;
+      adjDBuf[a3 + 2] = m.visible === false ? 0.0 : 1.0;
     }
     return { count, hasBrush };
   }
@@ -1666,11 +1862,13 @@
       // Reusable buffer for 8-band HSL uniforms (8 colors * vec3)
       this.hslUniformBuffer = new Float32Array(24);
 
-      // Reusable buffers for up to 5 Gradient Masks
+      // Reusable buffers for up to MAX_MASKS local masks
       this.maskGeomBuffer = new Float32Array(MAX_MASKS * 4);
       this.maskExtraBuffer = new Float32Array(MAX_MASKS * 4);
       this.maskAdjABuffer = new Float32Array(MAX_MASKS * 3);
       this.maskAdjBBuffer = new Float32Array(MAX_MASKS * 3);
+      this.maskAdjCBuffer = new Float32Array(MAX_MASKS * 3);
+      this.maskAdjDBuffer = new Float32Array(MAX_MASKS * 3);
 
       // Reusable buffers for up to 20 Spot Removal entries
       this.spotGeomBuffer = new Float32Array(MAX_SPOTS * 4);
@@ -1807,7 +2005,7 @@
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 4, 0, gl.RGBA, gl.UNSIGNED_BYTE, initLut);
 
-        // 5-slot LUMINANCE atlas storing low-res grayscale brush mask textures
+        // MAX_MASKS-slot LUMINANCE atlas storing low-res grayscale brush & AI mask textures
         const brushAtlasTexture = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, brushAtlasTexture);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -1816,7 +2014,7 @@
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
         gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, 1, 5, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, new Uint8Array(5));
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, 1, MAX_MASKS, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, new Uint8Array(MAX_MASKS));
         gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
 
         // Optional overview texture for off-tile Spot source sampling when zoomed in
@@ -1835,7 +2033,7 @@
           'uTemperature', 'uTint', 'uVibrance', 'uSaturation',
           'uHasHsl',
           'uHasCurve', 'uCurveLut',
-          'uMaskCount', 'uAspect', 'uShowMaskIndex', 'uBrushAtlas',
+          'uMaskCount', 'uAspect', 'uShowMaskIndex', 'uShowMaskColor', 'uTexelStep', 'uBrushAtlas',
           'uSpotCount',
           'uHasGrading',
           'uGradeShadows', 'uGradeMidtones', 'uGradeHighlights', 'uGradeGlobal',
@@ -1863,6 +2061,12 @@
         this.uniforms.uMaskAdjB =
           gl.getUniformLocation(program, 'uMaskAdjB[0]') ||
           gl.getUniformLocation(program, 'uMaskAdjB');
+        this.uniforms.uMaskAdjC =
+          gl.getUniformLocation(program, 'uMaskAdjC[0]') ||
+          gl.getUniformLocation(program, 'uMaskAdjC');
+        this.uniforms.uMaskAdjD =
+          gl.getUniformLocation(program, 'uMaskAdjD[0]') ||
+          gl.getUniformLocation(program, 'uMaskAdjD');
         this.uniforms.uSpotGeom =
           gl.getUniformLocation(program, 'uSpotGeom[0]') ||
           gl.getUniformLocation(program, 'uSpotGeom');
@@ -2336,7 +2540,7 @@
       const masks = Array.isArray(safeState.masks)
         ? safeState.masks.slice(0, MAX_MASKS)
         : [];
-      const hasBrushMasks = masks.some((m) => m && m.type === 'brush');
+      const hasBrushMasks = masks.some((m) => m && isRasterMaskType(m.type));
       if (hasBrushMasks && this.brushAtlasTexture) {
         this.ensureBrushAtlasUploaded(masks);
       }
@@ -2352,6 +2556,8 @@
         this.maskExtraBuffer,
         this.maskAdjABuffer,
         this.maskAdjBBuffer,
+        this.maskAdjCBuffer,
+        this.maskAdjDBuffer,
         this.brushAtlasWidth,
         this.brushAtlasHeight
       );
@@ -2359,14 +2565,29 @@
         options && typeof options.showMaskIndex === 'number'
           ? options.showMaskIndex
           : -1;
+      const shownMask = showMaskIndex >= 0 && showMaskIndex < masks.length ? masks[showMaskIndex] : null;
+      const showMaskColor =
+        options && Array.isArray(options.showMaskColor) && options.showMaskColor.length === 3
+          ? options.showMaskColor
+          : shownMask && isAiMaskType(shownMask.type)
+            ? [0.18, 0.769, 0.714] // Teal #2EC4B6 overlay for AI masks
+            : [0.95, 0.14, 0.14];
       gl.uniform1f(this.uniforms.uMaskCount, maskCount);
       gl.uniform1f(this.uniforms.uAspect, fullW / Math.max(1, fullH));
       gl.uniform1f(this.uniforms.uShowMaskIndex, showMaskIndex);
+      if (this.uniforms.uShowMaskColor) {
+        gl.uniform3f(this.uniforms.uShowMaskColor, showMaskColor[0], showMaskColor[1], showMaskColor[2]);
+      }
+      if (this.uniforms.uTexelStep) {
+        gl.uniform2f(this.uniforms.uTexelStep, 1 / Math.max(1, width), 1 / Math.max(1, height));
+      }
       if (maskCount > 0) {
         if (this.uniforms.uMaskGeom) gl.uniform4fv(this.uniforms.uMaskGeom, this.maskGeomBuffer);
         if (this.uniforms.uMaskExtra) gl.uniform4fv(this.uniforms.uMaskExtra, this.maskExtraBuffer);
         if (this.uniforms.uMaskAdjA) gl.uniform3fv(this.uniforms.uMaskAdjA, this.maskAdjABuffer);
         if (this.uniforms.uMaskAdjB) gl.uniform3fv(this.uniforms.uMaskAdjB, this.maskAdjBBuffer);
+        if (this.uniforms.uMaskAdjC) gl.uniform3fv(this.uniforms.uMaskAdjC, this.maskAdjCBuffer);
+        if (this.uniforms.uMaskAdjD) gl.uniform3fv(this.uniforms.uMaskAdjD, this.maskAdjDBuffer);
       }
 
       const spotCount = packSpotUniforms(
@@ -2571,7 +2792,7 @@
 
       for (let i = 0; i < masks.length; i += 1) {
         const m = masks[i];
-        if (!m || m.type !== 'brush') continue;
+        if (!m || !isRasterMaskType(m.type)) continue;
         atlasW = Math.max(atlasW, m.maskWidth || 1);
         atlasH = Math.max(atlasH, m.maskHeight || 1);
         sigParts.push(`${i}:${m.id}:${m.maskWidth}x${m.maskHeight}:${m.maskVersion || 0}`);
@@ -2593,7 +2814,7 @@
       const buf = this.brushAtlasBuffer;
       for (let i = 0; i < masks.length; i += 1) {
         const m = masks[i];
-        if (!m || m.type !== 'brush' || !m.maskData) continue;
+        if (!m || !isRasterMaskType(m.type) || !m.maskData) continue;
         const mw = m.maskWidth | 0;
         const mh = m.maskHeight | 0;
         const slotOffset = i * atlasW * atlasH;
@@ -2773,10 +2994,30 @@
         const hi = safeNorm(m.highlights);
         const sh = safeNorm(m.shadows);
         const temp = safeNorm(m.temperature);
+        const tint = safeNorm(m.tint);
         const sat = safeNorm(m.saturation);
+        const clarity = safeNorm(m.clarity);
+        const dehaze = safeNorm(m.dehaze);
+        const sharpen = Math.max(0, safeNorm(m.sharpen));
+        const noise = Math.max(0, safeNorm(m.noise));
         const cs = con * 160.0;
+        const visible = m.visible !== false;
+        const hasAny =
+          visible &&
+          (exp !== 0 ||
+            con !== 0 ||
+            hi !== 0 ||
+            sh !== 0 ||
+            temp !== 0 ||
+            tint !== 0 ||
+            sat !== 0 ||
+            clarity !== 0 ||
+            dehaze !== 0 ||
+            sharpen > 0 ||
+            noise > 0);
         return {
           mask: m,
+          visible,
           exp,
           expMul: exp !== 0 ? Math.pow(2, exp * 2.0) : 1.0,
           con,
@@ -2784,8 +3025,14 @@
           hi,
           sh,
           temp,
+          tint,
           sat,
-          hasAny: exp !== 0 || con !== 0 || hi !== 0 || sh !== 0 || temp !== 0 || sat !== 0
+          clarity,
+          dehaze,
+          sharpen,
+          noise,
+          needNeighbors: visible && (clarity !== 0 || dehaze !== 0 || sharpen > 0 || noise > 0),
+          hasAny
         };
       });
 
@@ -2796,6 +3043,9 @@
       if (Array.isArray(safeState.spots) && safeState.spots.length > 0) {
         applySpotsCanvas2D(data, width, height, safeState.spots, tileRect, fullW, fullH);
       }
+
+      const needLocalNeighbors = maskParams.some((mp) => mp.needNeighbors);
+      const srcCopyForMasks = needLocalNeighbors ? new Uint8ClampedArray(data) : null;
 
       for (let i = 0; i < data.length; i += 4) {
         let r = data[i] / 255;
@@ -2927,6 +3177,42 @@
           const imgU = tileRect[0] + ((pxX + 0.5) / width) * tileRect[2];
           const imgV = tileRect[1] + ((pxY + 0.5) / height) * tileRect[3];
 
+          let avgFineR = 0;
+          let avgFineG = 0;
+          let avgFineB = 0;
+          let avgWideR = 0;
+          let avgWideG = 0;
+          let avgWideB = 0;
+          let origCR = 0;
+          let origCG = 0;
+          let origCB = 0;
+          if (srcCopyForMasks) {
+            origCR = srcCopyForMasks[i] / 255;
+            origCG = srcCopyForMasks[i + 1] / 255;
+            origCB = srcCopyForMasks[i + 2] / 255;
+            const sAt = (sx, sy) => {
+              const cx = Math.max(0, Math.min(width - 1, sx));
+              const cy = Math.max(0, Math.min(height - 1, sy));
+              const si = (cy * width + cx) * 4;
+              return [srcCopyForMasks[si] / 255, srcCopyForMasks[si + 1] / 255, srcCopyForMasks[si + 2] / 255];
+            };
+            const n1 = sAt(pxX + 1, pxY);
+            const n2 = sAt(pxX - 1, pxY);
+            const n3 = sAt(pxX, pxY + 1);
+            const n4 = sAt(pxX, pxY - 1);
+            avgFineR = (n1[0] + n2[0] + n3[0] + n4[0]) * 0.25;
+            avgFineG = (n1[1] + n2[1] + n3[1] + n4[1]) * 0.25;
+            avgFineB = (n1[2] + n2[2] + n3[2] + n4[2]) * 0.25;
+
+            const w1 = sAt(pxX + 4, pxY + 4);
+            const w2 = sAt(pxX - 4, pxY + 4);
+            const w3 = sAt(pxX + 4, pxY - 4);
+            const w4 = sAt(pxX - 4, pxY - 4);
+            avgWideR = (w1[0] + w2[0] + w3[0] + w4[0]) * 0.25;
+            avgWideG = (w1[1] + w2[1] + w3[1] + w4[1]) * 0.25;
+            avgWideB = (w1[2] + w2[2] + w3[2] + w4[2]) * 0.25;
+          }
+
           for (let mIdx = 0; mIdx < maskCount; mIdx += 1) {
             const mp = maskParams[mIdx];
             if (!mp.hasAny && mIdx !== showMaskIndex) continue;
@@ -2954,10 +3240,10 @@
                 lg = clamp01(lg + delta);
                 lb = clamp01(lb + delta);
               }
-              if (mp.temp !== 0) {
-                lr = clamp01(lr + mp.temp * 0.18);
-                lg = clamp01(lg + mp.temp * 0.03);
-                lb = clamp01(lb - mp.temp * 0.18);
+              if (mp.temp !== 0 || mp.tint !== 0) {
+                lr = clamp01(lr + mp.temp * 0.18 + mp.tint * 0.10);
+                lg = clamp01(lg + mp.temp * 0.03 - mp.tint * 0.16);
+                lb = clamp01(lb - mp.temp * 0.18 + mp.tint * 0.10);
               }
               if (mp.sat !== 0) {
                 const luma = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
@@ -2966,15 +3252,62 @@
                 lg = clamp01(luma + (lg - luma) * satMix);
                 lb = clamp01(luma + (lb - luma) * satMix);
               }
+              if (mp.needNeighbors) {
+                if (mp.noise > 0.001) {
+                  const yNow = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+                  const ySmooth = yNow + (0.2126 * (avgFineR - origCR) + 0.7152 * (avgFineG - origCG) + 0.0722 * (avgFineB - origCB));
+                  const diffY = Math.abs(yNow - ySmooth);
+                  const nrW = clamp01(mp.noise * 0.85 * Math.exp(-(diffY * diffY) / 0.006));
+                  const smR = clamp01(lr + (avgFineR - origCR));
+                  const smG = clamp01(lg + (avgFineG - origCG));
+                  const smB = clamp01(lb + (avgFineB - origCB));
+                  lr = lr + (smR - lr) * nrW;
+                  lg = lg + (smG - lg) * nrW;
+                  lb = lb + (smB - lb) * nrW;
+                }
+                if (mp.dehaze > 0.001) {
+                  const lumWide = 0.2126 * avgWideR + 0.7152 * avgWideG + 0.0722 * avgWideB;
+                  const minWide = Math.min(avgWideR, avgWideG, avgWideB);
+                  const haze = minWide * 0.8 + lumWide * 0.2;
+                  const t = Math.max(0.28, 1.0 - mp.dehaze * 0.65 * clamp01(haze * 1.1));
+                  lr = clamp01((lr - 0.92 * (1.0 - t)) / t);
+                  lg = clamp01((lg - 0.94 * (1.0 - t)) / t);
+                  lb = clamp01((lb - 0.97 * (1.0 - t)) / t);
+                } else if (mp.dehaze < -0.001) {
+                  const k = -mp.dehaze * 0.55;
+                  lr = clamp01(lr + (0.86 - lr) * k);
+                  lg = clamp01(lg + (0.89 - lg) * k);
+                  lb = clamp01(lb + (0.94 - lb) * k);
+                }
+                if (mp.clarity !== 0) {
+                  const lumC = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+                  const wMid = clamp01(4.0 * lumC * (1.0 - lumC));
+                  const strength = mp.clarity * 0.72 * (0.25 + 0.75 * wMid);
+                  lr = clamp01(lr + (origCR - avgWideR) * strength);
+                  lg = clamp01(lg + (origCG - avgWideG) * strength);
+                  lb = clamp01(lb + (origCB - avgWideB) * strength);
+                }
+                if (mp.sharpen > 0.001) {
+                  const lumDiff = 0.2126 * (origCR - avgFineR) + 0.7152 * (origCG - avgFineG) + 0.0722 * (origCB - avgFineB);
+                  const sDelta = Math.max(-0.35, Math.min(0.35, lumDiff * mp.sharpen * 1.35));
+                  lr = clamp01(lr + sDelta);
+                  lg = clamp01(lg + sDelta);
+                  lb = clamp01(lb + sDelta);
+                }
+              }
               r = r + (lr - r) * w;
               g = g + (lg - g) * w;
               b = b + (lb - b) * w;
             }
             if (mIdx === showMaskIndex) {
-              const overlayMix = w * 0.58;
-              r = r + (0.95 - r) * overlayMix;
-              g = g + (0.14 - g) * overlayMix;
-              b = b + (0.14 - b) * overlayMix;
+              const overlayMix = w * 0.52;
+              const isAi = isAiMaskType(mp.mask.type);
+              const ovR = isAi ? 0.18 : 0.95;
+              const ovG = isAi ? 0.769 : 0.14;
+              const ovB = isAi ? 0.714 : 0.14;
+              r = r + (ovR - r) * overlayMix;
+              g = g + (ovG - g) * overlayMix;
+              b = b + (ovB - b) * overlayMix;
             }
           }
         }

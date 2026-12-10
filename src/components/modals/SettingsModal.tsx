@@ -6,7 +6,9 @@ import {
 } from '../../engine/backupService';
 import { formatCloudBytes } from '../../engine/driveSync';
 import { preloadGisScript } from '../../engine/googleAuth';
+import { LANGUAGE_OPTIONS } from '../../engine/i18n';
 import type {
+  AppLanguage,
   AppSettings,
   BackupSaveMethod,
   CloudAuthStatus,
@@ -49,6 +51,7 @@ interface SettingsModalProps {
   onBackupEditsJson: () => void;
   onBackupWithPhotosZip: () => void;
   onRestoreBackupFile: (file: File) => void;
+  onClearAllAutoTags: () => void;
   onClearAllData: () => void;
 }
 
@@ -101,6 +104,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onBackupEditsJson,
   onBackupWithPhotosZip,
   onRestoreBackupFile,
+  onClearAllAutoTags,
   onClearAllData,
 }) => {
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
@@ -165,7 +169,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </svg>
           </button>
         </div>
-        <p className="modal-subtitle">Default export preferences, optional cloud sync, and local storage.</p>
+        <p className="modal-subtitle">Default export preferences, language, optional cloud sync, and local storage.</p>
+
+        <div className="batch-option-group" id="settings-language-section">
+          <span className="batch-option-label" id="settings-language-label">
+            Language
+          </span>
+          <div
+            className="batch-format-grid"
+            role="radiogroup"
+            aria-labelledby="settings-language-label"
+          >
+            {LANGUAGE_OPTIONS.map((lang) => {
+              const currentLang: AppLanguage = settings.language || 'en';
+              const active = currentLang === lang.code;
+              return (
+                <button
+                  key={lang.code}
+                  type="button"
+                  id={`settings-lang-${lang.code}-btn`}
+                  className={active ? 'batch-seg-btn is-active' : 'batch-seg-btn'}
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() =>
+                    onUpdateSettings({
+                      ...settings,
+                      language: lang.code,
+                      updatedAt: Date.now(),
+                    })
+                  }
+                >
+                  {lang.nativeLabel}
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         <div className="batch-option-group">
           <span className="batch-option-label">Default export format</span>
@@ -290,6 +329,53 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {settings.showHistogram ? 'On' : 'Off'}
             </button>
           </div>
+        </div>
+
+        <div className="batch-option-group">
+          <div className="settings-toggle-row">
+            <div className="settings-toggle-text">
+              <span className="batch-option-label">Auto-tag photos</span>
+              <span className="settings-danger-desc">
+                Automatically tag photo content on import in your browser (100% on-device)
+              </span>
+            </div>
+            <button
+              type="button"
+              id="settings-auto-tag-toggle"
+              className={
+                settings.autoTagPhotos ? 'mask-toggle-btn is-active' : 'mask-toggle-btn'
+              }
+              role="switch"
+              aria-checked={settings.autoTagPhotos}
+              aria-label="Auto-tag photos"
+              onClick={() =>
+                onUpdateSettings({
+                  ...settings,
+                  autoTagPhotos: !settings.autoTagPhotos,
+                  updatedAt: Date.now(),
+                })
+              }
+            >
+              {settings.autoTagPhotos ? 'On' : 'Off'}
+            </button>
+          </div>
+        </div>
+
+        <div className="settings-danger-box">
+          <div className="settings-danger-text">
+            <span className="batch-option-label">Content Search Tags</span>
+            <span className="settings-danger-desc">
+              Remove all automatically generated tags from your library (custom tags you added are kept).
+            </span>
+          </div>
+          <button
+            type="button"
+            id="settings-clear-auto-tags-btn"
+            className="btn btn-secondary settings-clear-btn"
+            onClick={onClearAllAutoTags}
+          >
+            Delete all auto tags
+          </button>
         </div>
 
         {/* Account & Optional Google Drive Cloud Backup */}
@@ -732,7 +818,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="settings-danger-text">
             <span className="batch-option-label">Interactive Tutorial</span>
             <span className="settings-danger-desc">
-              Replay the 15-step walkthrough for editing tools, export, and backup.
+              Replay the 22-step walkthrough for editing tools, content search, suggested presets, AI masking, portrait retouch, export, and backup.
             </span>
           </div>
           <button
@@ -747,6 +833,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <span>Tutorial</span>
           </button>
         </div>
+
+        <section
+          className="settings-about-box"
+          id="settings-privacy-section"
+          aria-labelledby="settings-privacy-heading"
+        >
+          <span className="settings-about-heading" id="settings-privacy-heading">
+            Privacy &amp; On-Device AI
+          </span>
+          <p className="settings-danger-desc" style={{ margin: 0 }}>
+            AI Masking, Portrait Retouch (478-point face landmark detection), Content Tagging, and
+            Adaptive Preset suggestions run 100% locally on your device inside your browser. Models
+            download once for offline use, and no face data, tags, or photos are ever uploaded to
+            developer servers.
+          </p>
+        </section>
 
         <section
           className="settings-about-box"

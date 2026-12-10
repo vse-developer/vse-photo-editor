@@ -3,6 +3,11 @@ import {
   DEFAULT_PREVIEW_REFERENCE_EDGE,
   MAX_PREVIEW_DIMENSION,
 } from './editState';
+import {
+  buildPerspectiveTransform,
+  hasPerspectiveWarpNeeded,
+  warpFrameWithHomography,
+} from './perspective';
 import type { EditState } from '../types/editor';
 import type { VseAdjustmentEngineInstance } from './shaderEngine.d';
 
@@ -196,6 +201,24 @@ export function renderTransformedFrame(
   if (targetCanvas.width !== outW || targetCanvas.height !== outH) {
     targetCanvas.width = outW;
     targetCanvas.height = outH;
+  }
+
+  if (hasPerspectiveWarpNeeded(stateOverride)) {
+    const spec = buildPerspectiveTransform(srcW, srcH, stateOverride, applyCropBounds, {
+      outW,
+      outH,
+    });
+    warpFrameWithHomography(
+      adjustedSource,
+      srcW,
+      srcH,
+      targetCanvas,
+      targetCtx,
+      spec.outPxToUv,
+      spec.outW,
+      spec.outH
+    );
+    return;
   }
 
   const totalAngleRad = ((stateOverride.rotation + stateOverride.straighten) * Math.PI) / 180;

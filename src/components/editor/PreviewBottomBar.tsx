@@ -66,7 +66,11 @@ export const PreviewBottomBar: React.FC<PreviewBottomBarProps> = ({
 
   return (
     <div
-      className={isMaximized ? 'preview-bottom-bar is-hidden' : 'preview-bottom-bar'}
+      className={
+        isMaximized
+          ? 'preview-bottom-bar is-top-toolbar is-hidden'
+          : 'preview-bottom-bar is-top-toolbar'
+      }
       id="preview-bottom-bar"
       aria-label="Preview controls and rating"
     >
@@ -97,7 +101,7 @@ export const PreviewBottomBar: React.FC<PreviewBottomBarProps> = ({
             </button>
 
             <div
-              className={zoomPopoverOpen ? 'zoom-popover-panel is-bottom-anchored' : 'zoom-popover-panel is-bottom-anchored is-hidden'}
+              className={zoomPopoverOpen ? 'zoom-popover-panel is-top-anchored' : 'zoom-popover-panel is-top-anchored is-hidden'}
               id="zoom-popover-panel"
               role="dialog"
               aria-label="Zoom level controls"
@@ -243,6 +247,20 @@ export const PreviewBottomBar: React.FC<PreviewBottomBarProps> = ({
           onClick={() => onSelectZoomPreset('fill')}
         >
           Fill
+        </button>
+
+        <button
+          type="button"
+          className={
+            zoomMode === 'custom' && Math.round(zoomPct) === 100
+              ? 'preview-bar-btn is-active'
+              : 'preview-bar-btn'
+          }
+          disabled={!hasPhoto}
+          aria-label="Zoom to 100%"
+          onClick={() => onSelectZoomPreset('100')}
+        >
+          100%
         </button>
       </div>
 

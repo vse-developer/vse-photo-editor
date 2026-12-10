@@ -1,10 +1,11 @@
 import React from 'react';
 import { BackupReminderBanner } from './BackupReminderBanner';
 import { AlbumsSection } from './AlbumsSection';
-import { LibraryOrgToolbar } from './LibraryOrgToolbar';
+import { LibraryOrgToolbar, type LibraryScanStateUi } from './LibraryOrgToolbar';
 import { LibraryGrid } from './LibraryGrid';
 import { LibraryBatchBar } from './LibraryBatchBar';
 import { preloadGisScript } from '../../engine/googleAuth';
+import type { ContentTagModelProgress, LibraryTagCount } from '../../engine/contentTagging';
 import type {
   AlbumRecord,
   CloudAuthStatus,
@@ -57,12 +58,22 @@ interface LibraryViewProps {
   onFiltersChange: (f: LibraryFilters) => void;
   onClearAllFiltersAndSearch: () => void;
   onCardClick: (photo: PhotoRecord) => void;
+  onShowPhotoInfo: (photo: PhotoRecord) => void;
   onDeletePhoto: (photo: PhotoRecord) => void;
   onBatchPaste: () => void;
   onBatchReset: () => void;
   onAddToAlbum: () => void;
   onRemoveFromAlbum: () => void;
   onBatchExport: () => void;
+  topTags: LibraryTagCount[];
+  unscannedTagCount: number;
+  scanState: LibraryScanStateUi;
+  tagModelProgress: ContentTagModelProgress | null;
+  tagModelError: string | null;
+  onScanLibrary: () => void;
+  onPauseResumeScan: () => void;
+  onCancelScan: () => void;
+  onDismissTagError: () => void;
 }
 
 export const LibraryView: React.FC<LibraryViewProps> = ({
@@ -108,19 +119,30 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onFiltersChange,
   onClearAllFiltersAndSearch,
   onCardClick,
+  onShowPhotoInfo,
   onDeletePhoto,
   onBatchPaste,
   onBatchReset,
   onAddToAlbum,
   onRemoveFromAlbum,
   onBatchExport,
+  topTags,
+  unscannedTagCount,
+  scanState,
+  tagModelProgress,
+  tagModelError,
+  onScanLibrary,
+  onPauseResumeScan,
+  onCancelScan,
+  onDismissTagError,
 }) => {
   const hasFiltersOrSearch = Boolean(
     searchQuery.trim() ||
       filters.minRating > 0 ||
       filters.flag !== 'all' ||
       filters.editedOnly ||
-      filters.fileType !== 'all'
+      filters.fileType !== 'all' ||
+      filters.tag
   );
   const countLabel =
     totalPhotoCount === 0
@@ -141,7 +163,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   return (
     <div className={visible ? 'app-shell' : 'app-shell is-hidden'} id="library-view">
-      <header className="top-bar">
+      <header className="top-bar library-top-bar">
         <div
           className={isSelectMode ? 'brand is-hidden' : 'brand'}
           id="library-brand"
@@ -323,12 +345,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           sortBy={sortBy}
           filters={filters}
           filterPanelOpen={filterPanelOpen}
+          topTags={topTags}
+          unscannedTagCount={unscannedTagCount}
+          scanState={scanState}
+          tagModelProgress={tagModelProgress}
+          tagModelError={tagModelError}
           onSearchChange={onSearchChange}
           onClearSearch={onClearSearch}
           onSortChange={onSortChange}
           onToggleFilterPanel={onToggleFilterPanel}
           onFiltersChange={onFiltersChange}
           onClearAllFiltersAndSearch={onClearAllFiltersAndSearch}
+          onScanLibrary={onScanLibrary}
+          onPauseResumeScan={onPauseResumeScan}
+          onCancelScan={onCancelScan}
+          onDismissTagError={onDismissTagError}
         />
 
         <section
@@ -405,6 +436,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           selectedPhotoIds={selectedPhotoIds}
           thumbUrls={thumbUrls}
           onCardClick={onCardClick}
+          onShowPhotoInfo={onShowPhotoInfo}
           onDeletePhoto={onDeletePhoto}
         />
       </main>

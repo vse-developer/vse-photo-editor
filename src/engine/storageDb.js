@@ -89,6 +89,42 @@
     return out;
   }
 
+  function normalizePhotoTags(tags) {
+    if (!Array.isArray(tags)) return [];
+    const byName = new Map();
+    for (let i = 0; i < tags.length; i += 1) {
+      const item = tags[i];
+      let rawTag = '';
+      let rawConf = 0.85;
+      let rawSource = 'auto';
+      if (typeof item === 'string') {
+        rawTag = item;
+        rawConf = 1;
+        rawSource = 'custom';
+      } else if (item && typeof item === 'object') {
+        rawTag = typeof item.tag === 'string' ? item.tag : '';
+        rawConf = typeof item.confidence === 'number' && Number.isFinite(item.confidence)
+          ? item.confidence
+          : 0.8;
+        rawSource = item.source === 'custom' ? 'custom' : 'auto';
+      }
+      const cleanTag = rawTag.trim().toLowerCase().slice(0, 40);
+      if (!cleanTag) continue;
+      const conf = Math.max(0, Math.min(1, Math.round(rawConf * 100) / 100));
+      const existing = byName.get(cleanTag);
+      if (!existing) {
+        byName.set(cleanTag, { tag: cleanTag, confidence: conf, source: rawSource });
+      } else {
+        byName.set(cleanTag, {
+          tag: cleanTag,
+          confidence: Math.max(existing.confidence, conf),
+          source: existing.source === 'custom' || rawSource === 'custom' ? 'custom' : 'auto'
+        });
+      }
+    }
+    return Array.from(byName.values());
+  }
+
   /**
    * Reconstructs a `Blob` when a record was stored using the raw `ArrayBuffer`
    * fallback (for browsers such as Android Chrome where writing a `Blob` fails
@@ -172,6 +208,10 @@
       flag: normalizeFlagValue(record.flag),
       albumIds: normalizeAlbumIds(record.albumIds),
       snapshots: normalizeSnapshots(record.snapshots),
+      tags: normalizePhotoTags(record.tags),
+      tagsScannedAt: typeof record.tagsScannedAt === 'number' && Number.isFinite(record.tagsScannedAt) && record.tagsScannedAt > 0
+        ? record.tagsScannedAt
+        : 0,
       dateTaken,
       sortDateTaken: dateTaken > 0 ? dateTaken : createdAt,
       hasEdits: Boolean(record.hasEdits),
@@ -392,6 +432,12 @@
       const snapshots = photo.snapshots !== undefined
         ? normalizeSnapshots(photo.snapshots)
         : normalizeSnapshots(existing && existing.snapshots);
+      const tags = photo.tags !== undefined
+        ? normalizePhotoTags(photo.tags)
+        : normalizePhotoTags(existing && existing.tags);
+      const tagsScannedAt = typeof photo.tagsScannedAt === 'number' && Number.isFinite(photo.tagsScannedAt) && photo.tagsScannedAt >= 0
+        ? photo.tagsScannedAt
+        : ((existing && typeof existing.tagsScannedAt === 'number' ? existing.tagsScannedAt : 0) || 0);
 
       const baseMetadataRecord = {
         id: photo.id,
@@ -422,6 +468,8 @@
         flag,
         albumIds,
         snapshots,
+        tags,
+        tagsScannedAt,
         dateTaken,
         sortDateTaken: dateTaken > 0 ? dateTaken : createdAt,
         createdAt,
@@ -540,6 +588,12 @@
       }
       if (patch.snapshots !== undefined) {
         normalized.snapshots = normalizeSnapshots(patch.snapshots);
+      }
+      if (patch.tags !== undefined) {
+        normalized.tags = normalizePhotoTags(patch.tags);
+      }
+      if (typeof patch.tagsScannedAt === 'number' && Number.isFinite(patch.tagsScannedAt) && patch.tagsScannedAt >= 0) {
+        normalized.tagsScannedAt = patch.tagsScannedAt;
       }
       if (typeof patch.dateTaken === 'number' && Number.isFinite(patch.dateTaken) && patch.dateTaken >= 0) {
         normalized.dateTaken = patch.dateTaken;
@@ -687,6 +741,7 @@
     const flagFilter = opts.flag && opts.flag !== 'all' ? normalizeFlagValue(opts.flag) : 'all';
     const editedOnly = Boolean(opts.editedOnly);
     const fileType = typeof opts.fileType === 'string' ? opts.fileType.toLowerCase() : 'all';
+    const tagFilter = typeof opts.tag === 'string' && opts.tag.trim() ? opts.tag.trim().toLowerCase() : '';
     const sortBy = opts.sortBy || 'date_imported_desc';
 
     try {
@@ -763,7 +818,12 @@
           if (keep && flagFilter !== 'all' && rec.flag !== flagFilter) keep = false;
           if (keep && editedOnly && !rec.hasEdits) keep = false;
           if (keep && fileType !== 'all' && !matchesFileTypeFilter(rec.originalFormat, fileType)) keep = false;
-          if (keep && searchNeedle && !rec.nameLower.includes(searchNeedle)) keep = false;
+          if (keep && tagFilter && !rec.tags.some((t) => t.tag === tagFilter)) keep = false;
+          if (keep && searchNeedle) {
+            const nameMatch = rec.nameLower.includes(searchNeedle);
+            const tagMatch = rec.tags.some((t) => t.tag.includes(searchNeedle));
+            if (!nameMatch && !tagMatch) keep = false;
+          }
 
           if (keep) {
             matched.push(rec);
@@ -1092,6 +1152,41 @@
     }
   }
 
+  async function clearAllAutoTags() {
+    try {
+      const db = await openDatabase();
+      const tx = db.transaction(STORE_PHOTOS, 'readwrite');
+      const store = tx.objectStore(STORE_PHOTOS);
+      let clearedCount = 0;
+      const now = Date.now();
+      await new Promise((resolve, reject) => {
+        const req = store.openCursor();
+        req.onsuccess = (evt) => {
+          const cursor = evt.target.result;
+          if (!cursor) {
+            resolve();
+            return;
+          }
+          const rec = normalizePhotoRecordFields(cursor.value);
+          const customOnly = rec.tags.filter((t) => t.source === 'custom');
+          if (customOnly.length !== rec.tags.length || rec.tagsScannedAt > 0) {
+            rec.tags = customOnly;
+            rec.tagsScannedAt = 0;
+            rec.updatedAt = now;
+            cursor.update(rec);
+            clearedCount += 1;
+          }
+          cursor.continue();
+        };
+        req.onerror = () => reject(req.error || new Error('Could not clear auto tags.'));
+      });
+      await transactionDone(tx);
+      return clearedCount;
+    } catch (err) {
+      throw new Error((err && err.message) || 'Could not clear auto tags.');
+    }
+  }
+
   /**
    * Clears all stored photos, untouched originals, albums, and presets from IndexedDB.
    * Used by the Settings "Clear all data" action.
@@ -1120,6 +1215,7 @@
     listPhotos,
     queryPhotos,
     deletePhoto,
+    clearAllAutoTags,
     createAlbum,
     renameAlbum,
     deleteAlbum,

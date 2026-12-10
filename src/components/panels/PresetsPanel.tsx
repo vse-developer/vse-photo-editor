@@ -11,6 +11,9 @@ import {
   PRESET_FILTER_CATEGORIES,
   type PresetFilterCategory,
 } from '../../engine/presets';
+import { processLensBlurIfEnabled } from '../../engine/lensBlur';
+import { processRetouchIfEnabled } from '../../engine/retouch';
+import type { AdaptivePresetMatch } from '../../engine/adaptivePresets';
 import type { VseAdjustmentEngineInstance } from '../../engine/shaderEngine.d';
 import type { EditState, PresetRecord } from '../../types/editor';
 import { SliderControl } from './SliderControl';
@@ -116,6 +119,8 @@ interface PresetsPanelProps {
   onResetPreset: () => void;
   onToggleFavorite: (presetId: string) => void;
   onDeleteCustomPreset: (preset: PresetRecord) => void;
+  suggestedPresets?: AdaptivePresetMatch[];
+  onRefreshSuggestions?: () => void;
 }
 
 interface PresetCardProps {
@@ -128,6 +133,7 @@ interface PresetCardProps {
   thumbCanvasSource: HTMLCanvasElement | null;
   thumbVersion: number;
   previewRefEdge: number;
+  badgeText?: string;
   onApply: () => void;
   onToggleFavorite: () => void;
   onLongPressDelete: () => void;
@@ -143,6 +149,7 @@ const PresetCard: React.FC<PresetCardProps> = ({
   thumbCanvasSource,
   thumbVersion,
   previewRefEdge,
+  badgeText,
   onApply,
   onToggleFavorite,
   onLongPressDelete,
@@ -235,8 +242,16 @@ const PresetCard: React.FC<PresetCardProps> = ({
         curve: curveUtils.createDefaultCurves(),
       };
       const tempState = applyPresetToEditState(baseNeutral, preset, 100);
-      const processed = engine.process(thumbCanvasSource, tw, th, tempState, {
+      const processedColor = engine.process(thumbCanvasSource, tw, th, tempState, {
         detailRadiusScale: presetRadiusScale,
+      });
+      const processedRetouch = processRetouchIfEnabled(processedColor, tw, th, tempState.retouch, {
+        detailRadiusScale: presetRadiusScale,
+        fastPreview: true,
+      });
+      const processed = processLensBlurIfEnabled(processedRetouch, tw, th, tempState.lensBlur, {
+        detailRadiusScale: presetRadiusScale,
+        fastPreview: true,
       });
 
       const cacheCanvas = document.createElement('canvas');
@@ -334,6 +349,8 @@ const PresetCard: React.FC<PresetCardProps> = ({
         </svg>
       </button>
 
+      {badgeText && <span className="preset-best-badge">{badgeText}</span>}
+
       {!preset.builtIn && (
         <span className="preset-custom-dot" title="Custom preset (long press to delete)" />
       )}
@@ -361,6 +378,8 @@ export const PresetsPanel: React.FC<PresetsPanelProps> = ({
   onResetPreset,
   onToggleFavorite,
   onDeleteCustomPreset,
+  suggestedPresets = [],
+  onRefreshSuggestions,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<PresetFilterCategory>('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -521,6 +540,54 @@ export const PresetsPanel: React.FC<PresetsPanelProps> = ({
             }
           }}
         />
+      </div>
+
+      {/* Suggested for this photo (100% local pixel & tag analysis) */}
+      <div
+        className="presets-section-block presets-suggested-block"
+        id="suggested-presets-section"
+        data-tutorial="suggested-presets"
+      >
+        <div className="presets-section-header">
+          <span className="presets-section-title">Suggested for this photo</span>
+          {onRefreshSuggestions && (
+            <button
+              type="button"
+              id="presets-refresh-suggestions-btn"
+              className="btn btn-ghost btn-compact presets-refresh-btn"
+              disabled={disabled}
+              onClick={onRefreshSuggestions}
+            >
+              Refresh
+            </button>
+          )}
+        </div>
+        {!disabled && suggestedPresets.length > 0 ? (
+          <div className="presets-strip presets-grid presets-suggested-grid" id="suggested-presets-strip" role="list">
+            {suggestedPresets.map((match, idx) => (
+              <PresetCard
+                key={`sug-${match.preset.id}`}
+                preset={match.preset}
+                panelActive={active}
+                isActive={isPresetCardActive(match.preset)}
+                isFavorite={favoriteSet.has(match.preset.id)}
+                disabled={disabled}
+                grainSeed={editState.grainSeed}
+                thumbCanvasSource={presetThumbSourceCanvas}
+                thumbVersion={presetThumbVersion}
+                previewRefEdge={previewRefEdge}
+                badgeText={idx === 0 ? 'Best match' : undefined}
+                onApply={() => onApplyPreset(match.preset)}
+                onToggleFavorite={() => onToggleFavorite(match.preset.id)}
+                onLongPressDelete={() => {}}
+              />
+            ))}
+          </div>
+        ) : (
+          <p className="presets-empty-note">
+            Open a photo to get local preset recommendations matched to lighting and scene.
+          </p>
+        )}
       </div>
 
       {/* Separate My Presets Section */}

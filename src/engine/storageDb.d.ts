@@ -4,6 +4,7 @@ import type {
   LibrarySortBy,
   PhotoFlag,
   PhotoRecord,
+  PhotoTagItem,
   PresetRecord,
   SnapshotRecord,
 } from '../types/editor';
@@ -16,6 +17,7 @@ export interface QueryPhotosOptions {
   flag?: 'all' | PhotoFlag;
   editedOnly?: boolean;
   fileType?: LibraryFileTypeFilter | string;
+  tag?: string | null;
 }
 
 export interface QueryPhotosResult {
@@ -28,6 +30,8 @@ export interface PhotoMetaPatch {
   flag?: PhotoFlag;
   albumIds?: string[];
   snapshots?: SnapshotRecord[];
+  tags?: PhotoTagItem[];
+  tagsScannedAt?: number;
   dateTaken?: number;
   cloudOnly?: boolean;
   updatedAt?: number;
@@ -42,6 +46,7 @@ export interface VseStorageDbApi {
   listPhotos(): Promise<PhotoRecord[]>;
   queryPhotos(options?: QueryPhotosOptions): Promise<QueryPhotosResult>;
   deletePhoto(id: string): Promise<void>;
+  clearAllAutoTags(): Promise<number>;
   createAlbum(name: string, idOverride?: string, createdAtOverride?: number): Promise<AlbumRecord>;
   renameAlbum(id: string, newName: string): Promise<AlbumRecord | null>;
   deleteAlbum(albumId: string): Promise<void>;

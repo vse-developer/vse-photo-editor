@@ -11,6 +11,7 @@ import type {
 
 export interface AdjustmentProcessOptions {
   showMaskIndex?: number;
+  showMaskColor?: [number, number, number];
   detailRadiusScale?: number;
   tileRect?: [number, number, number, number];
   fullWidth?: number;

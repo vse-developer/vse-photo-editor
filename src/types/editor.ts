@@ -1,4 +1,5 @@
 export type EditorTabKey =
+  | 'quick'
   | 'light'
   | 'color'
   | 'detail'
@@ -9,6 +10,8 @@ export type EditorTabKey =
   | 'geometry'
   | 'masks'
   | 'spot'
+  | 'lensBlur'
+  | 'retouch'
   | 'crop'
   | 'text'
   | 'presets'
@@ -16,10 +19,11 @@ export type EditorTabKey =
   | 'history';
 
 /** Tools that support interactive pending-action sessions (Apply commits 1 Undo step, Cancel discards). */
-export type PendingToolKey = 'crop' | 'geometry' | 'masks' | 'spot' | 'text';
+export type PendingToolKey = 'crop' | 'geometry' | 'masks' | 'spot' | 'lensBlur' | 'retouch' | 'text';
 
 export type ViewportTier = 'phone' | 'tablet' | 'desktop';
-export type PhoneSheetState = 'collapsed' | 'half' | 'full';
+export type PhoneSheetState = 'collapsed' | 'peek' | 'half' | 'full';
+export type AppLanguage = 'en' | 'es' | 'fr' | 'de' | 'pt' | 'ja';
 
 export type HslColorKey =
   | 'red'
@@ -67,17 +71,34 @@ export interface CurvePoint {
 
 export type CurveState = Record<CurveChannelKey, CurvePoint[]>;
 
-export type MaskType = 'linear' | 'radial' | 'brush';
+export type AiMaskType =
+  | 'ai_subject'
+  | 'ai_background'
+  | 'ai_sky'
+  | 'ai_people'
+  | 'ai_skin'
+  | 'ai_tap';
+
+export type MaskType = 'linear' | 'radial' | 'brush' | AiMaskType;
+
+export type MaskCombineOp = 'add' | 'subtract' | 'intersect';
 
 export interface BaseMask {
   id: string;
   type: MaskType;
+  name?: string;
+  visible?: boolean;
   exposure: number;
   contrast: number;
   highlights: number;
   shadows: number;
   temperature: number;
+  tint: number;
   saturation: number;
+  clarity: number;
+  dehaze: number;
+  sharpen: number;
+  noise: number;
 }
 
 export interface LinearMask extends BaseMask {
@@ -109,7 +130,23 @@ export interface BrushMask extends BaseMask {
   maskData: Uint8Array;
 }
 
-export type MaskItem = LinearMask | RadialMask | BrushMask;
+export interface AiMask extends BaseMask {
+  type: AiMaskType;
+  brushSize: number;
+  feather: number;
+  smoothEdges: number;
+  invert: boolean;
+  maskWidth: number;
+  maskHeight: number;
+  maskData: Uint8Array;
+  baseData: Uint8Array;
+  personLabels?: Uint8Array;
+  personCount?: number;
+  personIndex?: number;
+  tapPoints?: { x: number; y: number }[];
+}
+
+export type MaskItem = LinearMask | RadialMask | BrushMask | AiMask;
 
 export type SpotMode = 'heal' | 'clone';
 
@@ -122,6 +159,96 @@ export interface SpotItem {
   sourceY: number;
   radius: number;
   opacity: number;
+}
+
+export interface PerspectiveGuideLine {
+  id: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export type PerspectiveUprightMode = 'off' | 'auto' | 'level' | 'vertical' | 'full' | 'guided';
+
+export interface PerspectiveState {
+  vertical: number;
+  horizontal: number;
+  rotate: number;
+  aspect: number;
+  scale: number;
+  offsetX: number;
+  offsetY: number;
+  constrainCrop: boolean;
+  uprightMode: PerspectiveUprightMode;
+  guidedLines: PerspectiveGuideLine[];
+}
+
+export type LensBlurFocusType = 'radial' | 'linear' | 'brush';
+export type LensBlurStyle = 'gaussian' | 'bokeh';
+export type LensBlurBokehShape = 'circle' | 'hexagon' | 'heart' | 'star';
+
+export interface LensBlurState {
+  enabled: boolean;
+  focusType: LensBlurFocusType;
+  blurAmount: number;
+  style: LensBlurStyle;
+  bokehShape: LensBlurBokehShape;
+  highlightBoost: number;
+  bokehBrightness: number;
+  bokehSize: number;
+  depthHint: number;
+  invert: boolean;
+  /** Radial focus ellipse center/radii/angle in source photo UV space (0..1, radians). */
+  radialCx: number;
+  radialCy: number;
+  radialRx: number;
+  radialRy: number;
+  radialAngle: number;
+  radialFeather: number;
+  /** Tilt-shift parallel line midpoints in source photo UV space (0..1). */
+  linearX1: number;
+  linearY1: number;
+  linearX2: number;
+  linearY2: number;
+  linearFeather: number;
+  /** Brush focus mask (0 = blurred, 255 = sharp focus in source photo UV space). */
+  brushSize: number;
+  brushFeather: number;
+  brushWidth: number;
+  brushHeight: number;
+  brushVersion: number;
+  brushData: Uint8Array;
+}
+
+export interface RetouchSliders {
+  skinSmoothing: number;
+  skinToneEven: number;
+  darkCircles: number;
+  eyeBrighten: number;
+  eyeSharpen: number;
+  teethWhiten: number;
+  lipColor: number;
+  lipColorHex: string;
+  faceLight: number;
+  faceSlim: number;
+}
+
+export interface RetouchState {
+  enabled: boolean;
+  /** -1 = apply to All faces, 0..N-1 = specific face index */
+  selectedFaceIndex: number;
+  global: RetouchSliders;
+  perFace: RetouchSliders[];
+  /** Manual brush smoothing fallback when no face is found or selected by user */
+  manualMode: boolean;
+  manualSmoothing: number;
+  manualBrushSize: number;
+  manualBrushFeather: number;
+  manualBrushWidth: number;
+  manualBrushHeight: number;
+  manualBrushVersion: number;
+  manualBrushData: Uint8Array;
 }
 
 export type TextAlign = 'left' | 'center' | 'right';
@@ -244,6 +371,9 @@ export interface EditState {
   crop: CropState;
   rotation: number;
   straighten: number;
+  perspective: PerspectiveState;
+  lensBlur: LensBlurState;
+  retouch: RetouchState;
   textLayers: TextLayer[];
 }
 
@@ -259,6 +389,14 @@ export interface SnapshotRecord {
   name: string;
   createdAt: number;
   editState: Partial<EditState>;
+}
+
+export type PhotoTagSource = 'auto' | 'custom';
+
+export interface PhotoTagItem {
+  tag: string;
+  confidence: number;
+  source?: PhotoTagSource;
 }
 
 export interface PhotoRecord {
@@ -283,6 +421,8 @@ export interface PhotoRecord {
   flag: PhotoFlag;
   albumIds: string[];
   snapshots: SnapshotRecord[];
+  tags?: PhotoTagItem[];
+  tagsScannedAt?: number;
   dateTaken: number;
   sortDateTaken?: number;
   editState: EditState | Partial<EditState>;
@@ -350,7 +490,9 @@ export type CopyGroupKey =
   | 'grading'
   | 'crop'
   | 'masks'
-  | 'spots';
+  | 'spots'
+  | 'lensBlur'
+  | 'retouch';
 
 export interface CopiedEditsPayload {
   groups: CopyGroupKey[];
@@ -369,6 +511,8 @@ export interface AppSettings {
   backupSaveMethod: BackupSaveMethod;
   cloudBackupOriginals: boolean;
   cloudWifiOnly: boolean;
+  autoTagPhotos: boolean;
+  language?: AppLanguage;
   updatedAt?: number;
 }
 
@@ -441,6 +585,7 @@ export interface LibraryFilters {
   flag: 'all' | 'picked' | 'rejected' | 'none';
   editedOnly: boolean;
   fileType: LibraryFileTypeFilter;
+  tag: string | null;
 }
 
 export interface LastBackupInfo {

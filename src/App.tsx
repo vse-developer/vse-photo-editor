@@ -41,7 +41,10 @@ import {
   applyCopiedEditsToState,
   areCropsEqual,
   areEditStatesEqual,
+  areLensBlurStatesEqual,
   areMasksEqual,
+  arePerspectivesEqual,
+  areRetouchStatesEqual,
   areSpotsEqual,
   areTextLayersEqual,
   buildCopyEditsPayload,
@@ -50,12 +53,18 @@ import {
   cloneEditState,
   cloneGradingState,
   cloneHslState,
+  cloneLensBlurState,
   cloneMasksList,
+  clonePerspectiveState,
+  cloneRetouchState,
   cloneSpotsList,
   cloneTextLayer,
   cloneTextLayers,
   createDefaultCrop,
   createDefaultEditState,
+  createDefaultLensBlurState,
+  createDefaultPerspective,
+  createDefaultRetouchState,
   createDefaultTextLayer,
   deriveHistoryStepLabel,
   doesEditStateHaveEdits,
@@ -63,10 +72,26 @@ import {
   generateId,
   generatePhotoGrainSeed,
   getAdjustmentDefaultValue,
+  isLensBlurActive,
   isPendingToolKey,
+  isPerspectiveIdentity,
+  isRetouchActive,
   mergeWithDefaultEditState,
   sanitizeCrop,
+  sanitizePerspective,
 } from './engine/editState';
+import {
+  analyzeAutoUprightFromCanvas,
+  hasPerspectiveWarpNeeded,
+  solvePerspectiveFromGuideLines,
+} from './engine/perspective';
+import {
+  DEFAULT_QUICK_INTENSITY,
+  blendQuickActionState,
+  computeQuickActionTargetState,
+  getQuickActionDef,
+  type QuickActionId,
+} from './engine/quickActions';
 import {
   computeAutoToneFromSample,
   computeAutoWhiteBalanceFromSample,
@@ -138,21 +163,49 @@ import {
   type BrushStrokeState,
   type DisplayedCanvasRect,
   type MaskTransformContext,
+  GUIDE_HANDLE_HIT_RADIUS,
   MASK_HANDLE_HIT_RADIUS,
   SPOT_TOUCH_HIT_RADIUS,
   buildMaskTransformContext,
   distPointToSegment,
+  drawLensBlurOverlayCanvas,
   drawMaskOverlayCanvas,
+  drawPerspectiveOverlayCanvas,
+  drawRetouchOverlayCanvas,
   drawSpotOverlayCanvas,
   findBestSpotSourceUv,
   fitCenteredCropForRatio,
+  getLensBlurLinearHandlesUv,
+  getLensBlurRadialHandlesUv,
   getRadialRimPointsUv,
+  orientedUvToOverlayPx,
+  overlayPxToOrientedUv,
   overlayPxToSourceUv,
   resizeCropRect,
   resolveCropTargetRatio,
   sourceUvToOverlayPx,
   stampBrushSegment,
 } from './engine/overlays';
+import {
+  type LensBlurBrushStrokeState,
+  ensureLensBlurBrushAllocated,
+  getLensBlurBrushOverlayRadiusPx,
+  processLensBlurIfEnabled,
+  stampLensBlurBrushSegment,
+} from './engine/lensBlur';
+import {
+  type EphemeralDetectedFace,
+  type RetouchBrushStrokeState,
+  type RetouchModelProgress,
+  clearEphemeralFacesCache,
+  detectFacesOnSource,
+  ensureRetouchManualBrushAllocated,
+  findAutoBlemishesInSkin,
+  getEphemeralFacesForKey,
+  getRetouchBrushOverlayRadiusPx,
+  processRetouchIfEnabled,
+  stampRetouchBrushSegment,
+} from './engine/retouch';
 import { MAX_TEXT_LAYERS, ensureBundledFontsLoaded } from './engine/textFonts';
 import {
   drawTextLayersOnFramedCanvas,
@@ -162,6 +215,8 @@ import {
   hitTestTextLayerBody,
 } from './engine/textRenderer';
 import type {
+  AiMask,
+  AiMaskType,
   AlbumRecord,
   AppSettings,
   BackupSavePromptState,
@@ -182,29 +237,49 @@ import type {
   HslColorKey,
   HslPropKey,
   LastBackupInfo,
+  LensBlurBokehShape,
+  LensBlurFocusType,
+  LensBlurState,
+  LensBlurStyle,
   LibraryFilters,
   LibrarySortBy,
   LinearMask,
+  MaskCombineOp,
   MaskItem,
   MaskType,
   PendingToolKey,
+  PerspectiveGuideLine,
+  PerspectiveState,
+  PerspectiveUprightMode,
   PhotoFlag,
   PhotoRecord,
   PhoneSheetState,
   PresetRecord,
   RadialMask,
+  RetouchState,
   SnapshotRecord,
   SpotItem,
   SpotMode,
   TextLayer,
   ViewportTier,
 } from './types/editor';
+import {
+  AI_MASK_LABELS,
+  type AiModelProgress,
+  applyAiMaskRefinement,
+  combineMasksToGrid,
+  extractPersonBaseData,
+  generateAiMaskForPhoto,
+  isAiMask,
+  isAiMaskType,
+} from './engine/aiMasking';
 
 import { SplashScreen } from './components/SplashScreen';
 import { Toast } from './components/Toast';
 import { LibraryView } from './components/library/LibraryView';
 import { EditorView } from './components/editor/EditorView';
 import { type RightToolSectionKey } from './components/editor/DesktopRightPanel';
+import { QuickPanel } from './components/panels/QuickPanel';
 import { LightPanel } from './components/panels/LightPanel';
 import { ColorPanel } from './components/panels/ColorPanel';
 import { DetailPanel } from './components/panels/DetailPanel';
@@ -214,6 +289,8 @@ import { HslPanel } from './components/panels/HslPanel';
 import { CurvePanel } from './components/panels/CurvePanel';
 import { MasksPanel } from './components/panels/MasksPanel';
 import { SpotPanel } from './components/panels/SpotPanel';
+import { LensBlurPanel } from './components/panels/LensBlurPanel';
+import { RetouchPanel, type RetouchNumericSliderKey } from './components/panels/RetouchPanel';
 import { CropPanel } from './components/panels/CropPanel';
 import { GeometryPanel } from './components/panels/GeometryPanel';
 import { TextPanel } from './components/panels/TextPanel';
@@ -224,6 +301,7 @@ import { SavePresetModal } from './components/modals/SavePresetModal';
 import { ConfirmModal } from './components/modals/ConfirmModal';
 import { BatchExportModal, type BatchExportStep } from './components/modals/BatchExportModal';
 import { SettingsModal } from './components/modals/SettingsModal';
+import { PhotoInfoModal } from './components/modals/PhotoInfoModal';
 import { PsdWarningModal } from './components/modals/PsdWarningModal';
 import { RawWarningModal } from './components/modals/RawWarningModal';
 import { OnboardingModal } from './components/modals/OnboardingModal';
@@ -236,6 +314,22 @@ import { BackupProgressModal } from './components/modals/BackupProgressModal';
 import { BackupSavePromptModal } from './components/modals/BackupSavePromptModal';
 import { TextEditModal } from './components/modals/TextEditModal';
 import { TutorialOverlay } from './components/modals/TutorialOverlay';
+import { ShortcutsModal } from './components/modals/ShortcutsModal';
+import type { LibraryScanStateUi } from './components/library/LibraryOrgToolbar';
+import {
+  type ContentTagModelProgress,
+  addCustomPhotoTag,
+  collectTopLibraryTags,
+  mergeAutoAndCustomTags,
+  normalizePhotoTags,
+  removePhotoTag,
+  runBackgroundLibraryTagScan,
+  scanPhotoBlobForContentTags,
+} from './engine/contentTagging';
+import {
+  analyzePhotoForAdaptivePresets,
+  rankAdaptivePresets,
+} from './engine/adaptivePresets';
 import {
   TUTORIAL_DONE_STORAGE_KEY,
   TUTORIAL_STEPS,
@@ -273,9 +367,33 @@ const CLOUD_DELETED_LOG_KEY = 'vse_cloud_deleted_v1';
 const HISTOGRAM_COLLAPSED_STORAGE_KEY = 'vse_histogram_collapsed_v1';
 const LEFT_PANEL_OPEN_STORAGE_KEY = 'vse_left_panel_open_v1';
 const RIGHT_PANEL_OPEN_STORAGE_KEY = 'vse_right_panel_open_v1';
+const LEFT_PANEL_WIDTH_STORAGE_KEY = 'vse_left_panel_width_v1';
+const RIGHT_PANEL_WIDTH_STORAGE_KEY = 'vse_right_panel_width_v1';
+const PHONE_SHEET_SNAP_STORAGE_KEY = 'vse_phone_sheet_height_v1';
+const FLOATING_MINI_BAR_OPEN_STORAGE_KEY = 'vse_floating_mini_bar_open_v1';
+const DESKTOP_OPEN_SECTIONS_STORAGE_KEY = 'vse_desktop_open_sections_v1';
 const LAST_USED_TOOL_STORAGE_KEY = 'vse_last_used_tool_v1';
 
+const DEFAULT_DESKTOP_OPEN_SECTIONS: Record<RightToolSectionKey, boolean> = {
+  quick: false,
+  light: true,
+  color: true,
+  hsl: false,
+  curve: false,
+  detail: false,
+  effects: false,
+  grading: false,
+  geometry: false,
+  crop: false,
+  masks: false,
+  spot: false,
+  lensBlur: false,
+  retouch: false,
+  text: false,
+};
+
 const VALID_TAB_KEYS = new Set<EditorTabKey>([
+  'quick',
   'light',
   'color',
   'hsl',
@@ -287,6 +405,8 @@ const VALID_TAB_KEYS = new Set<EditorTabKey>([
   'crop',
   'masks',
   'spot',
+  'lensBlur',
+  'retouch',
   'text',
   'presets',
   'snapshots',
@@ -332,10 +452,76 @@ function writeStoredBoolean(key: string, value: boolean): void {
   }
 }
 
+function readStoredNumber(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw !== null) {
+      const n = Number(raw);
+      if (Number.isFinite(n)) {
+        return Math.max(min, Math.min(max, Math.round(n)));
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return fallback;
+}
+
+function writeStoredNumber(key: string, value: number): void {
+  try {
+    localStorage.setItem(key, String(Math.round(value)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readStoredPhoneSnap(): Exclude<PhoneSheetState, 'collapsed'> {
+  try {
+    const raw = localStorage.getItem(PHONE_SHEET_SNAP_STORAGE_KEY);
+    if (raw === 'peek' || raw === 'half' || raw === 'full') return raw;
+  } catch {
+    // ignore
+  }
+  return 'half';
+}
+
+function readStoredDesktopOpenSections(): Record<RightToolSectionKey, boolean> {
+  try {
+    const raw = localStorage.getItem(DESKTOP_OPEN_SECTIONS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<Record<RightToolSectionKey, boolean>>;
+      const merged = { ...DEFAULT_DESKTOP_OPEN_SECTIONS };
+      (Object.keys(DEFAULT_DESKTOP_OPEN_SECTIONS) as RightToolSectionKey[]).forEach((k) => {
+        if (typeof parsed[k] === 'boolean') merged[k] = parsed[k] as boolean;
+      });
+      return merged;
+    }
+  } catch {
+    // ignore
+  }
+  return { ...DEFAULT_DESKTOP_OPEN_SECTIONS };
+}
+
+function detectTouchDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  const coarse = Boolean(
+    typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+  );
+  const maxPts = typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0;
+  return coarse || maxPts > 0;
+}
+
 function getViewportTier(width: number): ViewportTier {
   if (width >= 1024) return 'desktop';
   if (width >= 768) return 'tablet';
   return 'phone';
+}
+
+function detectPhoneLandscape(width: number, height: number, isTouch: boolean): boolean {
+  if (width <= height) return false;
+  if (width < 768) return true;
+  // Wide phone landscape (e.g. 844x390) should keep slim landscape drawer rather than cramped 3 columns
+  return isTouch && height <= 500 && width < 960;
 }
 
 function loadCloudLastSyncedAt(): number | null {
@@ -389,6 +575,7 @@ const DEFAULT_FILTERS: LibraryFilters = {
   flag: 'all',
   editedOnly: false,
   fileType: 'all',
+  tag: null,
 };
 
 const FILE_IMPORT_ACCEPT =
@@ -396,17 +583,83 @@ const FILE_IMPORT_ACCEPT =
 
 type PendingToolBaselines = {
   crop: CropState;
-  geometry: { rotation: number; straighten: number };
+  geometry: { rotation: number; straighten: number; perspective: PerspectiveState };
   masks: MaskItem[];
   spot: SpotItem[];
+  lensBlur: LensBlurState;
+  retouch: RetouchState;
   text: TextLayer[];
 };
+
+type LensBlurDragState =
+  | {
+      kind: 'radial_center';
+      startUv: { u: number; v: number };
+      origCx: number;
+      origCy: number;
+    }
+  | { kind: 'radial_rim'; handle: 'left' | 'right' | 'top' | 'bottom' }
+  | {
+      kind: 'radial_rotate';
+      centerPx: { x: number; y: number };
+      startAngleRad: number;
+      origAngle: number;
+    }
+  | {
+      kind: 'radial_pinch';
+      startDist: number;
+      startAngleRad: number;
+      startMidPx: { x: number; y: number };
+      origRx: number;
+      origRy: number;
+      origAngle: number;
+      origCx: number;
+      origCy: number;
+      tx: MaskTransformContext;
+    }
+  | { kind: 'linear_p1' }
+  | { kind: 'linear_p2' }
+  | {
+      kind: 'linear_move';
+      startUv: { u: number; v: number };
+      origX1: number;
+      origY1: number;
+      origX2: number;
+      origY2: number;
+    }
+  | {
+      kind: 'linear_rotate';
+      centerPx: { x: number; y: number };
+      startAngleRad: number;
+      origX1: number;
+      origY1: number;
+      origX2: number;
+      origY2: number;
+      aspect: number;
+    }
+  | { kind: 'brush'; stroke: LensBlurBrushStrokeState };
+
+type PerspectiveDragState =
+  | { kind: 'new'; guideId: string; startUx: number; startUy: number }
+  | { kind: 'p1' | 'p2'; index: number }
+  | {
+      kind: 'move';
+      index: number;
+      startUx: number;
+      startUy: number;
+      origX1: number;
+      origY1: number;
+      origX2: number;
+      origY2: number;
+    };
 
 const PENDING_TOOL_APPLY_TOASTS: Record<PendingToolKey, string> = {
   crop: 'Crop applied',
   geometry: 'Geometry applied',
   masks: 'Mask applied',
   spot: 'Spots applied',
+  lensBlur: 'Lens Blur applied',
+  retouch: 'Retouch applied',
   text: 'Text applied',
 };
 
@@ -415,11 +668,14 @@ const PENDING_TOOL_STEP_LABELS: Record<PendingToolKey, string> = {
   geometry: 'Geometry',
   masks: 'Masks',
   spot: 'Spot Removal',
+  lensBlur: 'Lens Blur',
+  retouch: 'Retouch',
   text: 'Text',
 };
 
 type MaskDragState =
   | { kind: 'brush'; stroke: BrushStrokeState }
+  | { kind: 'ai_tap_pending'; startPx: { x: number; y: number }; uv: { u: number; v: number } }
   | { kind: 'linear_start' | 'linear_end' | 'linear_move'; startUv: { u: number; v: number }; origX1: number; origY1: number; origX2: number; origY2: number }
   | { kind: 'radial_center'; startUv: { u: number; v: number }; origCx: number; origCy: number }
   | { kind: 'radial_rim'; handle: 'left' | 'right' | 'top' | 'bottom' };
@@ -489,9 +745,15 @@ function createEmptyHistogramBins(): HistogramBinsData {
 function capturePendingToolBaselines(state: EditState): PendingToolBaselines {
   return {
     crop: { ...state.crop },
-    geometry: { rotation: state.rotation, straighten: state.straighten },
+    geometry: {
+      rotation: state.rotation,
+      straighten: state.straighten,
+      perspective: clonePerspectiveState(state.perspective),
+    },
     masks: cloneMasksList(state.masks),
     spot: cloneSpotsList(state.spots),
+    lensBlur: cloneLensBlurState(state.lensBlur),
+    retouch: cloneRetouchState(state.retouch),
     text: cloneTextLayers(state.textLayers),
   };
 }
@@ -508,12 +770,20 @@ function hasPendingChangesForTool(
     case 'geometry':
       return (
         baselines.geometry.rotation !== state.rotation ||
-        Math.abs(baselines.geometry.straighten - state.straighten) > 0.05
+        Math.abs(baselines.geometry.straighten - state.straighten) > 0.05 ||
+        !arePerspectivesEqual(baselines.geometry.perspective, state.perspective)
       );
     case 'masks':
       return !areMasksEqual(baselines.masks, state.masks);
     case 'spot':
       return !areSpotsEqual(baselines.spot, state.spots);
+    case 'lensBlur':
+      return !areLensBlurStatesEqual(baselines.lensBlur, state.lensBlur);
+    case 'retouch':
+      return (
+        !areRetouchStatesEqual(baselines.retouch, state.retouch) ||
+        !areSpotsEqual(baselines.spot, state.spots)
+      );
     case 'text':
       return !areTextLayersEqual(baselines.text, state.textLayers);
     default:
@@ -535,9 +805,6 @@ export const App: React.FC = () => {
     'library' | 'presets' | 'snapshots' | 'history' | null
   >(null);
   const [tutorialRightSection, setTutorialRightSection] = useState<RightToolSectionKey | null>(null);
-  const [tutorialTabletMode, setTutorialTabletMode] = useState<
-    'tools' | 'presets' | 'snapshots' | 'history' | null
-  >(null);
   const tutorialSnapshotRef = useRef<{
     activeView: 'library' | 'editor';
     activeTab: EditorTabKey;
@@ -573,9 +840,37 @@ export const App: React.FC = () => {
   const [thumbUrls, setThumbUrls] = useState<Map<string, string>>(new Map());
   const thumbUrlsRef = useRef<Map<string, string>>(new Map());
 
+  // ---- Content Tagging (Search by Content), Photo Info & Adaptive Presets state ----
+  const [libraryScanState, setLibraryScanState] = useState<LibraryScanStateUi>({
+    active: false,
+    paused: false,
+    scanned: 0,
+    total: 0,
+    currentName: '',
+  });
+  const scanPausedRef = useRef(false);
+  const scanCancelledRef = useRef(false);
+  const [tagModelProgress, setTagModelProgress] = useState<ContentTagModelProgress | null>(null);
+  const [tagModelError, setTagModelError] = useState<string | null>(null);
+  const [photoInfoState, setPhotoInfoState] = useState<{
+    open: boolean;
+    photoId: string | null;
+    scanning: boolean;
+    modelProgress: ContentTagModelProgress | null;
+    error: string | null;
+  }>({
+    open: false,
+    photoId: null,
+    scanning: false,
+    modelProgress: null,
+    error: null,
+  });
+  const [adaptiveRefreshTick, setAdaptiveRefreshTick] = useState(0);
+
   // ---- Settings & Backup state ----
   const [settings, setSettings] = useState<AppSettings>(() => loadAppSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [lastBackupInfo, setLastBackupInfo] = useState<LastBackupInfo | null>(() =>
     loadLastBackupInfo()
   );
@@ -643,6 +938,13 @@ export const App: React.FC = () => {
   const showMaskOverlayRef = useRef(false);
   const [brushEraseMode, setBrushEraseMode] = useState(false);
   const brushEraseModeRef = useRef(false);
+  const [aiMaskProgress, setAiMaskProgress] = useState<AiModelProgress | null>(null);
+  const [aiMaskError, setAiMaskError] = useState<string | null>(null);
+  const [aiMaskWarning, setAiMaskWarning] = useState<string | null>(null);
+  const [aiTapModeActive, setAiTapModeActive] = useState(false);
+  const aiTapModeActiveRef = useRef(false);
+  const aiTapTargetMaskIdRef = useRef<string | null>(null);
+  const aiBusyRef = useRef(false);
 
   const [selectedSpotIndex, setSelectedSpotIndex] = useState(-1);
   const selectedSpotIndexRef = useRef(-1);
@@ -651,6 +953,29 @@ export const App: React.FC = () => {
   const [spotDefaultOpacity, setSpotDefaultOpacity] = useState(100);
   const [showSpotsOverlay, setShowSpotsOverlay] = useState(false);
   const showSpotsOverlayRef = useRef(false);
+
+  const [showLensBlurOverlay, setShowLensBlurOverlay] = useState(true);
+  const showLensBlurOverlayRef = useRef(true);
+  const [lensBlurBrushEraseMode, setLensBlurBrushEraseMode] = useState(false);
+  const lensBlurBrushEraseModeRef = useRef(false);
+
+  // ---- Portrait Retouch ephemeral UI state (zero biometric persistence) ----
+  const [retouchFaces, setRetouchFaces] = useState<EphemeralDetectedFace[]>([]);
+  const retouchFacesRef = useRef<EphemeralDetectedFace[]>([]);
+  const [retouchDetecting, setRetouchDetecting] = useState(false);
+  const [retouchProgress, setRetouchProgress] = useState<RetouchModelProgress | null>(null);
+  const [retouchModelError, setRetouchModelError] = useState<string | null>(null);
+  const [retouchHasAttemptedDetect, setRetouchHasAttemptedDetect] = useState(false);
+  const [retouchHoldingBefore, setRetouchHoldingBefore] = useState(false);
+  const retouchHoldingBeforeRef = useRef(false);
+  const [retouchTapBlemishMode, setRetouchTapBlemishMode] = useState(false);
+  const retouchTapBlemishModeRef = useRef(false);
+  const [retouchAutoBlemishRunning, setRetouchAutoBlemishRunning] = useState(false);
+  const [retouchShowManualOverlay, setRetouchShowManualOverlay] = useState(true);
+  const retouchShowManualOverlayRef = useRef(true);
+  const [retouchBrushEraseMode, setRetouchBrushEraseMode] = useState(false);
+  const retouchBrushEraseModeRef = useRef(false);
+  const retouchDetectGenRef = useRef(0);
 
   const [selectedTextId, setSelectedTextId] = useState<string | null>(null);
   const selectedTextIdRef = useRef<string | null>(null);
@@ -665,6 +990,22 @@ export const App: React.FC = () => {
 
   const [pendingBaselines, setPendingBaselines] = useState<PendingToolBaselines | null>(null);
   const pendingBaselinesRef = useRef<PendingToolBaselines | null>(null);
+
+  // ---- Perspective Fix & Quick Actions state ----
+  const [showPerspectiveGrid, setShowPerspectiveGrid] = useState(false);
+  const showPerspectiveGridRef = useRef(false);
+  const [guidedUprightActive, setGuidedUprightActive] = useState(false);
+  const guidedUprightActiveRef = useRef(false);
+  const [guidedActiveLineIndex, setGuidedActiveLineIndex] = useState(-1);
+  const guidedActiveLineIndexRef = useRef(-1);
+
+  const [quickIntensity, setQuickIntensity] = useState(DEFAULT_QUICK_INTENSITY);
+  const quickIntensityRef = useRef(DEFAULT_QUICK_INTENSITY);
+  const [activeQuickActionId, setActiveQuickActionId] = useState<QuickActionId | null>(null);
+  const activeQuickActionIdRef = useRef<QuickActionId | null>(null);
+  const quickBaseStateRef = useRef<EditState | null>(null);
+  const quickTargetStateRef = useRef<EditState | null>(null);
+  const isQuickCommitRef = useRef(false);
 
   const [editorMenuOpen, setEditorMenuOpen] = useState(false);
   const [isComparingOriginal, setIsComparingOriginal] = useState(false);
@@ -682,6 +1023,12 @@ export const App: React.FC = () => {
   const autosaveTimerRef = useRef<number | null>(null);
 
   // ---- Responsive Layout, Panels & Histogram Collapse ----
+  const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => detectTouchDevice());
+  const [isPhoneLandscape, setIsPhoneLandscape] = useState<boolean>(() => {
+    const w = typeof window !== 'undefined' ? window.innerWidth : 390;
+    const h = typeof window !== 'undefined' ? window.innerHeight : 844;
+    return detectPhoneLandscape(w, h, detectTouchDevice());
+  });
   const [viewportTier, setViewportTier] = useState<ViewportTier>(() =>
     getViewportTier(typeof window !== 'undefined' ? window.innerWidth : 390)
   );
@@ -689,34 +1036,49 @@ export const App: React.FC = () => {
   const [isMaximized, setIsMaximized] = useState(false);
   const isMaximizedRef = useRef(false);
   const [leftPanelOpen, setLeftPanelOpen] = useState<boolean>(() =>
-    readStoredBoolean(LEFT_PANEL_OPEN_STORAGE_KEY, true)
+    readStoredBoolean(
+      LEFT_PANEL_OPEN_STORAGE_KEY,
+      typeof window !== 'undefined' ? window.innerWidth >= 900 : true
+    )
   );
   const [rightPanelOpen, setRightPanelOpen] = useState<boolean>(() =>
     readStoredBoolean(RIGHT_PANEL_OPEN_STORAGE_KEY, true)
   );
+  const [leftPanelWidth, setLeftPanelWidth] = useState<number>(() =>
+    readStoredNumber(
+      LEFT_PANEL_WIDTH_STORAGE_KEY,
+      typeof window !== 'undefined' && window.innerWidth < 1024 ? 228 : 264,
+      210,
+      420
+    )
+  );
+  const [rightPanelWidth, setRightPanelWidth] = useState<number>(() =>
+    readStoredNumber(
+      RIGHT_PANEL_WIDTH_STORAGE_KEY,
+      typeof window !== 'undefined' && window.innerWidth < 1024 ? 268 : 304,
+      256,
+      480
+    )
+  );
   // Desktop / Tablet collapsible right sections state & focused tool for Enter/rail sync
   const [focusedDesktopTool, setFocusedDesktopTool] = useState<RightToolSectionKey>('light');
   const focusedDesktopToolRef = useRef<RightToolSectionKey>('light');
-  const [desktopOpenSections, setDesktopOpenSections] = useState<Record<RightToolSectionKey, boolean>>({
-    light: true,
-    color: true,
-    hsl: false,
-    curve: false,
-    detail: false,
-    effects: false,
-    grading: false,
-    geometry: false,
-    crop: false,
-    masks: false,
-    spot: false,
-    text: false,
-  });
+  const [desktopOpenSections, setDesktopOpenSections] = useState<Record<RightToolSectionKey, boolean>>(
+    () => readStoredDesktopOpenSections()
+  );
   const desktopOpenSectionsRef = useRef(desktopOpenSections);
-  // Phones open at collapsed sheet height by default so the photo stays large
+  // Phones open at collapsed sheet height by default so the photo stays large; remember last expanded snap
   const [phoneSheetState, setPhoneSheetState] = useState<PhoneSheetState>('collapsed');
   const phoneSheetStateRef = useRef<PhoneSheetState>('collapsed');
+  const [preferredOpenSheetState, setPreferredOpenSheetState] = useState<
+    Exclude<PhoneSheetState, 'collapsed'>
+  >(() => readStoredPhoneSnap());
   const [phonePanelHidden, setPhonePanelHidden] = useState(false);
   const phonePanelHiddenRef = useRef(false);
+  const [floatingMiniBarOpen, setFloatingMiniBarOpen] = useState<boolean>(() =>
+    readStoredBoolean(FLOATING_MINI_BAR_OPEN_STORAGE_KEY, true)
+  );
+  const handleExportSinglePhotoRef = useRef<(() => Promise<void>) | null>(null);
 
   // ---- Histogram & Clipping ----
   // Remember user's last histogram state; default to collapsed unless Setting overrides
@@ -875,8 +1237,11 @@ export const App: React.FC = () => {
   const cropBoxRef = useRef<HTMLDivElement | null>(null);
   const geometryOverlayRef = useRef<HTMLDivElement | null>(null);
   const clippingOverlayRef = useRef<HTMLCanvasElement | null>(null);
+  const perspectiveOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const maskOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const spotOverlayRef = useRef<HTMLCanvasElement | null>(null);
+  const lensBlurOverlayRef = useRef<HTMLCanvasElement | null>(null);
+  const retouchOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const textOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const wbPickerOverlayRef = useRef<HTMLDivElement | null>(null);
   const wbLoupeRef = useRef<HTMLCanvasElement | null>(null);
@@ -914,6 +1279,11 @@ export const App: React.FC = () => {
   const cropDragRef = useRef<CropDragState | null>(null);
   const maskDragRef = useRef<MaskDragState | null>(null);
   const brushCursorRef = useRef<{ x: number; y: number } | null>(null);
+  const lensBlurDragRef = useRef<LensBlurDragState | null>(null);
+  const lensBlurPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const lensBlurBrushCursorRef = useRef<{ x: number; y: number } | null>(null);
+  const retouchBrushDragRef = useRef<RetouchBrushStrokeState | null>(null);
+  const retouchBrushCursorRef = useRef<{ x: number; y: number } | null>(null);
   const spotDragRef = useRef<SpotDragState | null>(null);
   const spotLongPressTimerRef = useRef<number | null>(null);
   const textPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -922,6 +1292,7 @@ export const App: React.FC = () => {
     time: 0,
     layerId: null,
   });
+  const perspectiveDragRef = useRef<PerspectiveDragState | null>(null);
   const wbPointerIdRef = useRef<number | null>(null);
 
   const stagePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -1085,6 +1456,7 @@ export const App: React.FC = () => {
             flag: targetFilters.flag,
             editedOnly: targetFilters.editedOnly,
             fileType: targetFilters.fileType,
+            tag: targetFilters.tag,
           }),
           storageDb.listAlbums(),
         ]);
@@ -1724,6 +2096,229 @@ export const App: React.FC = () => {
     });
   }, [clearCloudTimers, ensureValidCloudToken, showErrorToast, showToast]);
 
+  // ---- On-device Content Tagging (Library Scan + Single Photo + Tag Editing) ----
+  const handleStartLibraryScan = useCallback(async () => {
+    if (libraryScanState.active) return;
+    const photos = await storageDb.listPhotos();
+    const unscanned = photos.filter(
+      (p) => !p.cloudOnly && (!p.tagsScannedAt || p.tagsScannedAt <= 0)
+    );
+    if (unscanned.length === 0) {
+      showToast('All local photos are already scanned for content search');
+      return;
+    }
+
+    scanPausedRef.current = false;
+    scanCancelledRef.current = false;
+    setTagModelError(null);
+    setLibraryScanState({
+      active: true,
+      paused: false,
+      scanned: 0,
+      total: unscanned.length,
+      currentName: unscanned[0].name || '',
+    });
+
+    try {
+      const result = await runBackgroundLibraryTagScan(photos, {
+        shouldSkipPhoto: (p) => Boolean(p.cloudOnly),
+        loadPhotoBlob: async (p) => {
+          if (p.thumbnailBlob) return p.thumbnailBlob;
+          const full = await storageDb.getPhoto(p.id);
+          return full?.thumbnailBlob || full?.originalBlob || null;
+        },
+        savePhotoTags: async (photoId, tags, scannedAt) => {
+          const updated = await storageDb.updatePhotoMeta(photoId, {
+            tags,
+            tagsScannedAt: scannedAt,
+            updatedAt: Date.now(),
+          });
+          if (updated && activePhotoMetaRef.current?.id === photoId) {
+            activePhotoMetaRef.current = updated;
+            setActivePhotoMeta(updated);
+          }
+        },
+        onProgress: (p) => {
+          setLibraryScanState({
+            active: true,
+            paused: p.paused,
+            scanned: p.scanned,
+            total: p.total,
+            currentName: p.currentPhotoName,
+          });
+        },
+        onModelProgress: (mp) => {
+          setTagModelProgress(mp);
+        },
+        onModelError: (msg) => {
+          setTagModelError(msg);
+        },
+        onBatchCommitted: () => {
+          void refreshLibrary();
+        },
+        isPaused: () => scanPausedRef.current,
+        isCancelled: () => scanCancelledRef.current,
+      });
+
+      await refreshLibrary();
+      scheduleCloudSync(3000);
+      if (result.cancelled) {
+        showToast(`Scan stopped after ${result.scannedCount} photos`);
+      } else if (result.hadModelError) {
+        showToast('Saved offline color tags. AI model unavailable offline.', 3200);
+      } else {
+        showToast(`Scanned ${result.scannedCount} photo${result.scannedCount === 1 ? '' : 's'} for content search`);
+      }
+    } finally {
+      setTagModelProgress(null);
+      setLibraryScanState({
+        active: false,
+        paused: false,
+        scanned: 0,
+        total: 0,
+        currentName: '',
+      });
+    }
+  }, [libraryScanState.active, refreshLibrary, scheduleCloudSync, showToast]);
+
+  const handlePauseResumeLibraryScan = useCallback(() => {
+    const nextPaused = !scanPausedRef.current;
+    scanPausedRef.current = nextPaused;
+    setLibraryScanState((prev) => ({ ...prev, paused: nextPaused }));
+  }, []);
+
+  const handleCancelLibraryScan = useCallback(() => {
+    scanCancelledRef.current = true;
+    scanPausedRef.current = false;
+  }, []);
+
+  const handleOpenPhotoInfo = useCallback((photo: PhotoRecord) => {
+    setPhotoInfoState({
+      open: true,
+      photoId: photo.id,
+      scanning: false,
+      modelProgress: null,
+      error: null,
+    });
+  }, []);
+
+  const handleAddCustomTag = useCallback(
+    async (photo: PhotoRecord, rawTag: string) => {
+      const nextTags = addCustomPhotoTag(photo.tags, rawTag);
+      const updated = await storageDb.updatePhotoMeta(photo.id, {
+        tags: nextTags,
+        updatedAt: Date.now(),
+      });
+      if (updated && activePhotoMetaRef.current?.id === photo.id) {
+        activePhotoMetaRef.current = updated;
+        setActivePhotoMeta(updated);
+      }
+      await refreshLibrary();
+      scheduleCloudSync(3000);
+    },
+    [refreshLibrary, scheduleCloudSync]
+  );
+
+  const handleRemovePhotoTag = useCallback(
+    async (photo: PhotoRecord, tagToRemove: string) => {
+      const nextTags = removePhotoTag(photo.tags, tagToRemove);
+      const updated = await storageDb.updatePhotoMeta(photo.id, {
+        tags: nextTags,
+        updatedAt: Date.now(),
+      });
+      if (updated && activePhotoMetaRef.current?.id === photo.id) {
+        activePhotoMetaRef.current = updated;
+        setActivePhotoMeta(updated);
+      }
+      await refreshLibrary();
+      scheduleCloudSync(3000);
+    },
+    [refreshLibrary, scheduleCloudSync]
+  );
+
+  const handleScanSinglePhotoTags = useCallback(
+    async (photo: PhotoRecord) => {
+      if (photo.cloudOnly) return;
+      setPhotoInfoState((prev) => ({ ...prev, scanning: true, error: null, modelProgress: null }));
+      try {
+        let blob: Blob | null = photo.thumbnailBlob || null;
+        if (!blob) {
+          const full = await storageDb.getPhoto(photo.id);
+          blob = full?.thumbnailBlob || full?.originalBlob || null;
+        }
+        if (!blob) {
+          throw new Error('Photo data unavailable locally for scanning.');
+        }
+
+        const res = await scanPhotoBlobForContentTags(blob, {
+          useAiModel: true,
+          onModelProgress: (mp) => {
+            setPhotoInfoState((prev) => ({
+              ...prev,
+              modelProgress: mp.pct >= 100 ? null : mp,
+            }));
+          },
+        });
+
+        const merged = mergeAutoAndCustomTags(photo.tags, res.tags);
+        const updated = await storageDb.updatePhotoMeta(photo.id, {
+          tags: merged,
+          tagsScannedAt: res.modelUsed ? Date.now() : photo.tagsScannedAt || 0,
+          updatedAt: Date.now(),
+        });
+        if (updated && activePhotoMetaRef.current?.id === photo.id) {
+          activePhotoMetaRef.current = updated;
+          setActivePhotoMeta(updated);
+        }
+        await refreshLibrary();
+        scheduleCloudSync(3000);
+        setPhotoInfoState((prev) => ({
+          ...prev,
+          scanning: false,
+          modelProgress: null,
+          error: res.modelError || null,
+        }));
+      } catch (err) {
+        setPhotoInfoState((prev) => ({
+          ...prev,
+          scanning: false,
+          modelProgress: null,
+          error: err instanceof Error ? err.message : 'Could not scan photo tags.',
+        }));
+      }
+    },
+    [refreshLibrary, scheduleCloudSync]
+  );
+
+  const handleClearAllAutoTags = useCallback(() => {
+    setConfirmModal({
+      open: true,
+      title: 'Delete All Auto Tags',
+      message:
+        'Remove all automatically generated content tags from your library? Custom tags you added manually will be kept.',
+      confirmText: 'Delete Auto Tags',
+      isDanger: true,
+      onConfirm: async () => {
+        const modifiedCount = await storageDb.clearAllAutoTags();
+        if (activePhotoMetaRef.current) {
+          const refreshed = await storageDb.getPhoto(activePhotoMetaRef.current.id);
+          if (refreshed) {
+            activePhotoMetaRef.current = refreshed;
+            setActivePhotoMeta(refreshed);
+          }
+        }
+        setFilters((prev) => (prev.tag ? { ...prev, tag: null } : prev));
+        await refreshLibrary({ filters: { ...filters, tag: null } });
+        scheduleCloudSync(3000);
+        showToast(
+          modifiedCount > 0
+            ? `Removed auto tags from ${modifiedCount} photo${modifiedCount === 1 ? '' : 's'}`
+            : 'No auto tags to remove'
+        );
+      },
+    });
+  }, [filters, refreshLibrary, scheduleCloudSync, showToast]);
+
   // Initial mount: load library, dismiss splash, show onboarding, and quietly sync if connected
   useEffect(() => {
     let alive = true;
@@ -1952,6 +2547,21 @@ export const App: React.FC = () => {
     const img = originalImageRef.current;
     const preview = previewSourceCanvasRef.current;
     if (!img || !preview || !preview.width || isShowingOriginalImgRef.current) return false;
+    if (!isComparingOriginalRef.current && hasPerspectiveWarpNeeded(editStateRef.current)) {
+      return false;
+    }
+    if (!isComparingOriginalRef.current && isLensBlurActive(editStateRef.current.lensBlur)) {
+      return false;
+    }
+    if (
+      !isComparingOriginalRef.current &&
+      !retouchHoldingBeforeRef.current &&
+      isRetouchActive(editStateRef.current.retouch) &&
+      ((editStateRef.current.retouch.global.faceSlim || 0) > 0 ||
+        editStateRef.current.retouch.perFace.some((f) => (f?.faceSlim || 0) > 0))
+    ) {
+      return false;
+    }
     const origW = getSourceWidth(img);
     const origH = getSourceHeight(img);
     if (Math.max(origW, origH) <= Math.max(preview.width, preview.height) + 16) {
@@ -2028,9 +2638,11 @@ export const App: React.FC = () => {
   const updateGeometryOverlayLayout = useCallback(() => {
     const overlay = geometryOverlayRef.current;
     if (!overlay) return;
+    const perspHandlesGrid = showPerspectiveGridRef.current || guidedUprightActiveRef.current;
     const visible =
       Boolean(originalImageRef.current) &&
       activeOverlayToolRef.current === 'geometry' &&
+      !perspHandlesGrid &&
       !isComparingOriginalRef.current &&
       !isShowingOriginalImgRef.current;
     if (!visible) {
@@ -2044,6 +2656,67 @@ export const App: React.FC = () => {
     overlay.style.top = `${rect.top}px`;
     overlay.style.width = `${rect.width}px`;
     overlay.style.height = `${rect.height}px`;
+  }, [getDisplayedCanvasRect]);
+
+  const updatePerspectiveOverlayLayout = useCallback(() => {
+    const canvas = perspectiveOverlayRef.current;
+    if (!canvas) return;
+    const img = originalImageRef.current;
+    const guidedLines = editStateRef.current.perspective?.guidedLines || [];
+    const visible =
+      Boolean(img) &&
+      activeOverlayToolRef.current === 'geometry' &&
+      (showPerspectiveGridRef.current || guidedUprightActiveRef.current) &&
+      !isComparingOriginalRef.current &&
+      !isShowingOriginalImgRef.current;
+
+    if (!visible || !img) {
+      canvas.classList.add('is-hidden');
+      canvas.classList.remove('is-interactive');
+      return;
+    }
+
+    const rect = getDisplayedCanvasRect();
+    const tx = buildMaskTransformContext(
+      getSourceWidth(img),
+      getSourceHeight(img),
+      rect,
+      editStateRef.current,
+      false
+    );
+    if (!tx) {
+      canvas.classList.add('is-hidden');
+      canvas.classList.remove('is-interactive');
+      return;
+    }
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const pxW = Math.max(1, Math.round(rect.wrapW * dpr));
+    const pxH = Math.max(1, Math.round(rect.wrapH * dpr));
+    if (canvas.width !== pxW || canvas.height !== pxH) {
+      canvas.width = pxW;
+      canvas.height = pxH;
+    }
+    canvas.style.left = '0px';
+    canvas.style.top = '0px';
+    canvas.style.width = `${rect.wrapW}px`;
+    canvas.style.height = `${rect.wrapH}px`;
+    canvas.classList.remove('is-hidden');
+    if (guidedUprightActiveRef.current) {
+      canvas.classList.add('is-interactive');
+    } else {
+      canvas.classList.remove('is-interactive');
+    }
+
+    drawPerspectiveOverlayCanvas({
+      canvas,
+      tx,
+      showGrid: showPerspectiveGridRef.current,
+      guidedMode: guidedUprightActiveRef.current,
+      guidedLines,
+      activeGuideIndex: guidedActiveLineIndexRef.current,
+      dispRect: rect,
+    });
   }, [getDisplayedCanvasRect]);
 
   const updateMaskOverlayLayout = useCallback(() => {
@@ -2083,6 +2756,11 @@ export const App: React.FC = () => {
     canvas.style.width = `${rect.wrapW}px`;
     canvas.style.height = `${rect.wrapH}px`;
     canvas.classList.remove('is-hidden');
+    if (aiTapModeActiveRef.current) {
+      canvas.classList.add('is-ai-tap');
+    } else {
+      canvas.classList.remove('is-ai-tap');
+    }
 
     drawMaskOverlayCanvas({
       canvas,
@@ -2138,6 +2816,113 @@ export const App: React.FC = () => {
       spots: editStateRef.current.spots,
       selectedSpotIndex: selectedSpotIndexRef.current,
       showSpotsOverlay: showSpotsOverlayRef.current,
+    });
+  }, [getDisplayedCanvasRect]);
+
+  const updateLensBlurOverlayLayout = useCallback(() => {
+    const canvas = lensBlurOverlayRef.current;
+    if (!canvas) return;
+    const img = originalImageRef.current;
+    const visible =
+      Boolean(img) &&
+      activeOverlayToolRef.current === 'lensBlur' &&
+      !isComparingOriginalRef.current &&
+      !isShowingOriginalImgRef.current;
+    if (!visible || !img) {
+      canvas.classList.add('is-hidden');
+      return;
+    }
+    const rect = getDisplayedCanvasRect();
+    const tx = buildMaskTransformContext(
+      getSourceWidth(img),
+      getSourceHeight(img),
+      rect,
+      editStateRef.current,
+      true
+    );
+    if (!tx) {
+      canvas.classList.add('is-hidden');
+      return;
+    }
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const pxW = Math.max(1, Math.round(rect.wrapW * dpr));
+    const pxH = Math.max(1, Math.round(rect.wrapH * dpr));
+    if (canvas.width !== pxW || canvas.height !== pxH) {
+      canvas.width = pxW;
+      canvas.height = pxH;
+    }
+    canvas.style.left = '0px';
+    canvas.style.top = '0px';
+    canvas.style.width = `${rect.wrapW}px`;
+    canvas.style.height = `${rect.wrapH}px`;
+    canvas.classList.remove('is-hidden');
+
+    drawLensBlurOverlayCanvas({
+      canvas,
+      tx,
+      lensBlur: editStateRef.current.lensBlur,
+      showFocusOverlay: showLensBlurOverlayRef.current,
+      brushCursorPos: lensBlurBrushCursorRef.current,
+      brushEraseMode: lensBlurBrushEraseModeRef.current,
+    });
+  }, [getDisplayedCanvasRect]);
+
+  const updateRetouchOverlayLayout = useCallback(() => {
+    const canvas = retouchOverlayRef.current;
+    if (!canvas) return;
+    const img = originalImageRef.current;
+    const visible =
+      Boolean(img) &&
+      activeOverlayToolRef.current === 'retouch' &&
+      !isComparingOriginalRef.current &&
+      !isShowingOriginalImgRef.current;
+    if (!visible || !img) {
+      canvas.classList.add('is-hidden');
+      canvas.classList.remove('is-tap-blemish');
+      return;
+    }
+    const rect = getDisplayedCanvasRect();
+    const tx = buildMaskTransformContext(
+      getSourceWidth(img),
+      getSourceHeight(img),
+      rect,
+      editStateRef.current,
+      true
+    );
+    if (!tx) {
+      canvas.classList.add('is-hidden');
+      canvas.classList.remove('is-tap-blemish');
+      return;
+    }
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const pxW = Math.max(1, Math.round(rect.wrapW * dpr));
+    const pxH = Math.max(1, Math.round(rect.wrapH * dpr));
+    if (canvas.width !== pxW || canvas.height !== pxH) {
+      canvas.width = pxW;
+      canvas.height = pxH;
+    }
+    canvas.style.left = '0px';
+    canvas.style.top = '0px';
+    canvas.style.width = `${rect.wrapW}px`;
+    canvas.style.height = `${rect.wrapH}px`;
+    canvas.classList.remove('is-hidden');
+    if (retouchTapBlemishModeRef.current && !editStateRef.current.retouch.manualMode) {
+      canvas.classList.add('is-tap-blemish');
+    } else {
+      canvas.classList.remove('is-tap-blemish');
+    }
+
+    drawRetouchOverlayCanvas({
+      canvas,
+      tx,
+      retouch: editStateRef.current.retouch,
+      faces: retouchFacesRef.current,
+      spots: editStateRef.current.spots,
+      showFaceOutlines: true,
+      tapBlemishMode: retouchTapBlemishModeRef.current && !editStateRef.current.retouch.manualMode,
+      showManualOverlay: retouchShowManualOverlayRef.current,
+      brushCursorPos: retouchBrushCursorRef.current,
+      brushEraseMode: retouchBrushEraseModeRef.current,
     });
   }, [getDisplayedCanvasRect]);
 
@@ -2233,12 +3018,21 @@ export const App: React.FC = () => {
           if (!opts.skipOverlays) {
             if (activeOverlayToolRef.current === 'crop') updateCropOverlayLayout();
             else cropOverlayRef.current?.classList.add('is-hidden');
-            if (activeOverlayToolRef.current === 'geometry') updateGeometryOverlayLayout();
-            else geometryOverlayRef.current?.classList.add('is-hidden');
+            if (activeOverlayToolRef.current === 'geometry') {
+              updateGeometryOverlayLayout();
+              updatePerspectiveOverlayLayout();
+            } else {
+              geometryOverlayRef.current?.classList.add('is-hidden');
+              perspectiveOverlayRef.current?.classList.add('is-hidden');
+            }
             if (activeOverlayToolRef.current === 'masks') updateMaskOverlayLayout();
             else maskOverlayRef.current?.classList.add('is-hidden');
             if (activeOverlayToolRef.current === 'spot') updateSpotOverlayLayout();
             else spotOverlayRef.current?.classList.add('is-hidden');
+            if (activeOverlayToolRef.current === 'lensBlur') updateLensBlurOverlayLayout();
+            else lensBlurOverlayRef.current?.classList.add('is-hidden');
+            if (activeOverlayToolRef.current === 'retouch') updateRetouchOverlayLayout();
+            else retouchOverlayRef.current?.classList.add('is-hidden');
             updateTextOverlayLayout();
           }
         }
@@ -2268,12 +3062,21 @@ export const App: React.FC = () => {
         if (!opts.skipOverlays) {
           if (activeOverlayToolRef.current === 'crop') updateCropOverlayLayout();
           else cropOverlayRef.current?.classList.add('is-hidden');
-          if (activeOverlayToolRef.current === 'geometry') updateGeometryOverlayLayout();
-          else geometryOverlayRef.current?.classList.add('is-hidden');
+          if (activeOverlayToolRef.current === 'geometry') {
+            updateGeometryOverlayLayout();
+            updatePerspectiveOverlayLayout();
+          } else {
+            geometryOverlayRef.current?.classList.add('is-hidden');
+            perspectiveOverlayRef.current?.classList.add('is-hidden');
+          }
           if (activeOverlayToolRef.current === 'masks') updateMaskOverlayLayout();
           else maskOverlayRef.current?.classList.add('is-hidden');
           if (activeOverlayToolRef.current === 'spot') updateSpotOverlayLayout();
           else spotOverlayRef.current?.classList.add('is-hidden');
+          if (activeOverlayToolRef.current === 'lensBlur') updateLensBlurOverlayLayout();
+          else lensBlurOverlayRef.current?.classList.add('is-hidden');
+          if (activeOverlayToolRef.current === 'retouch') updateRetouchOverlayLayout();
+          else retouchOverlayRef.current?.classList.add('is-hidden');
           updateTextOverlayLayout();
         }
       }
@@ -2288,7 +3091,10 @@ export const App: React.FC = () => {
       positionZoomDetailCanvas,
       updateCropOverlayLayout,
       updateGeometryOverlayLayout,
+      updateLensBlurOverlayLayout,
       updateMaskOverlayLayout,
+      updatePerspectiveOverlayLayout,
+      updateRetouchOverlayLayout,
       updateSpotOverlayLayout,
       updateTextOverlayLayout,
     ]
@@ -2486,9 +3292,14 @@ export const App: React.FC = () => {
           activeOverlayToolRef.current === 'masks' && showMaskOverlayRef.current && selectedMaskIdRef.current
             ? st.masks.findIndex((m) => m.id === selectedMaskIdRef.current)
             : -1;
+        const showMaskItem = showMaskIdx >= 0 ? st.masks[showMaskIdx] : null;
+        const showMaskColor: [number, number, number] = isAiMask(showMaskItem)
+          ? [0.18, 0.769, 0.714]
+          : [0.95, 0.14, 0.14];
 
         renderSource = engine.process(zoomDetailSourceCanvas, tileW, tileH, st, {
           showMaskIndex: showMaskIdx,
+          showMaskColor,
           detailRadiusScale,
           tileRect,
           fullWidth: origW,
@@ -2497,6 +3308,16 @@ export const App: React.FC = () => {
           sourceDirty: true,
           fastPreview: Boolean(opts.fastPreview),
         });
+        if (!retouchHoldingBeforeRef.current) {
+          renderSource = processRetouchIfEnabled(renderSource, tileW, tileH, st.retouch, {
+            cacheKey: activePhotoMetaRef.current?.id,
+            detailRadiusScale,
+            tileRect,
+            fullWidth: origW,
+            fullHeight: origH,
+            fastPreview: Boolean(opts.fastPreview),
+          });
+        }
       }
 
       if (zdc.width !== outCanvasW || zdc.height !== outCanvasH) {
@@ -2549,7 +3370,14 @@ export const App: React.FC = () => {
         window.clearTimeout(zoomDetailTimerRef.current);
         zoomDetailTimerRef.current = null;
       }
-      if (!isHighDetailTileNeeded() || cropDragRef.current || maskDragRef.current || spotDragRef.current) {
+      if (
+        !isHighDetailTileNeeded() ||
+        cropDragRef.current ||
+        maskDragRef.current ||
+        spotDragRef.current ||
+        lensBlurDragRef.current ||
+        retouchBrushDragRef.current
+      ) {
         if (!isHighDetailTileNeeded()) {
           clearZoomDetailTile();
         }
@@ -2588,6 +3416,10 @@ export const App: React.FC = () => {
           selectedMaskIdRef.current
             ? st.masks.findIndex((m) => m.id === selectedMaskIdRef.current)
             : -1;
+        const showMaskItem = showMaskIndex >= 0 ? st.masks[showMaskIndex] : null;
+        const showMaskColor: [number, number, number] = isAiMask(showMaskItem)
+          ? [0.18, 0.769, 0.714]
+          : [0.95, 0.14, 0.14];
 
         renderSource = engine.process(
           previewSourceCanvas,
@@ -2596,6 +3428,30 @@ export const App: React.FC = () => {
           st,
           {
             showMaskIndex,
+            showMaskColor,
+            detailRadiusScale: 1,
+            fastPreview: fast,
+          }
+        );
+        if (!retouchHoldingBeforeRef.current) {
+          renderSource = processRetouchIfEnabled(
+            renderSource,
+            previewSourceCanvas.width,
+            previewSourceCanvas.height,
+            st.retouch,
+            {
+              cacheKey: activePhotoMetaRef.current?.id,
+              detailRadiusScale: 1,
+              fastPreview: fast,
+            }
+          );
+        }
+        renderSource = processLensBlurIfEnabled(
+          renderSource,
+          previewSourceCanvas.width,
+          previewSourceCanvas.height,
+          st.lensBlur,
+          {
             detailRadiusScale: 1,
             fastPreview: fast,
           }
@@ -2661,8 +3517,11 @@ export const App: React.FC = () => {
       applyZoomTransform({ skipOverlays: true });
       updateCropOverlayLayout();
       updateGeometryOverlayLayout();
+      updatePerspectiveOverlayLayout();
       updateMaskOverlayLayout();
       updateSpotOverlayLayout();
+      updateLensBlurOverlayLayout();
+      updateRetouchOverlayLayout();
       updateTextOverlayLayout();
       refreshHistogramAndClipping(!fast);
 
@@ -2684,7 +3543,10 @@ export const App: React.FC = () => {
       scheduleZoomDetailRender,
       updateCropOverlayLayout,
       updateGeometryOverlayLayout,
+      updateLensBlurOverlayLayout,
       updateMaskOverlayLayout,
+      updatePerspectiveOverlayLayout,
+      updateRetouchOverlayLayout,
       updateSpotOverlayLayout,
       updateTextOverlayLayout,
     ]
@@ -2761,7 +3623,14 @@ export const App: React.FC = () => {
   // while heavy container * DPR full-shader renders debounce smoothly until the resize settles.
   useEffect(() => {
     const syncLayoutOnResize = () => {
-      const nextTier = getViewportTier(window.innerWidth);
+      const touchNow = detectTouchDevice();
+      setIsTouchDevice((prev) => (prev === touchNow ? prev : touchNow));
+      const phoneLandNow = detectPhoneLandscape(window.innerWidth, window.innerHeight, touchNow);
+      setIsPhoneLandscape((prev) => (prev === phoneLandNow ? prev : phoneLandNow));
+      const nextTier =
+        phoneLandNow && window.innerWidth < 960
+          ? 'phone'
+          : getViewportTier(window.innerWidth);
       setViewportTier((prev) => (prev === nextTier ? prev : nextTier));
 
       if (activeView !== 'editor' || !originalImageRef.current) return;
@@ -2849,12 +3718,30 @@ export const App: React.FC = () => {
       const task = autoSaveChainRef.current.then(async () => {
         try {
           const engine = getEngine();
-          const adjusted = engine.process(
+          const adjustedColor = engine.process(
             previewSourceCanvas,
             previewSourceCanvas.width,
             previewSourceCanvas.height,
             snapshotState,
             { detailRadiusScale: 1 }
+          );
+          const adjustedRetouch = processRetouchIfEnabled(
+            adjustedColor,
+            previewSourceCanvas.width,
+            previewSourceCanvas.height,
+            snapshotState.retouch,
+            {
+              cacheKey: meta.id,
+              detailRadiusScale: 1,
+              fastPreview: false,
+            }
+          );
+          const adjusted = processLensBlurIfEnabled(
+            adjustedRetouch,
+            previewSourceCanvas.width,
+            previewSourceCanvas.height,
+            snapshotState.lensBlur,
+            { detailRadiusScale: 1, fastPreview: false }
           );
           const tempCanvas = document.createElement('canvas');
           const tempCtx = tempCanvas.getContext('2d');
@@ -2925,6 +3812,8 @@ export const App: React.FC = () => {
     (explicitLabel?: string, nextStateOverride?: EditState) => {
       const isPresetCommit = isPresetCommitRef.current;
       isPresetCommitRef.current = false;
+      const isQuickCommit = isQuickCommitRef.current;
+      isQuickCommitRef.current = false;
 
       const next = cloneEditState(nextStateOverride || editStateRef.current);
       const stack = historyStackRef.current;
@@ -2940,6 +3829,15 @@ export const App: React.FC = () => {
         presetAmountRef.current = 100;
         setPresetAmount(100);
         presetBaseStateRef.current = null;
+      }
+
+      if (!isQuickCommit && (activeQuickActionIdRef.current !== null || quickBaseStateRef.current !== null)) {
+        activeQuickActionIdRef.current = null;
+        setActiveQuickActionId(null);
+        quickIntensityRef.current = DEFAULT_QUICK_INTENSITY;
+        setQuickIntensity(DEFAULT_QUICK_INTENSITY);
+        quickBaseStateRef.current = null;
+        quickTargetStateRef.current = null;
       }
 
       const prevState = currentEntry ? currentEntry.state : null;
@@ -2969,6 +3867,12 @@ export const App: React.FC = () => {
     presetAmountRef.current = 100;
     setPresetAmount(100);
     presetBaseStateRef.current = null;
+    activeQuickActionIdRef.current = null;
+    setActiveQuickActionId(null);
+    quickIntensityRef.current = DEFAULT_QUICK_INTENSITY;
+    setQuickIntensity(DEFAULT_QUICK_INTENSITY);
+    quickBaseStateRef.current = null;
+    quickTargetStateRef.current = null;
 
     const entry: HistoryEntry = {
       label: doesEditStateHaveEdits(initialState) ? 'Loaded edits' : 'Original',
@@ -3027,6 +3931,12 @@ export const App: React.FC = () => {
       presetAmountRef.current = 100;
       setPresetAmount(100);
       presetBaseStateRef.current = null;
+      activeQuickActionIdRef.current = null;
+      setActiveQuickActionId(null);
+      quickIntensityRef.current = DEFAULT_QUICK_INTENSITY;
+      setQuickIntensity(DEFAULT_QUICK_INTENSITY);
+      quickBaseStateRef.current = null;
+      quickTargetStateRef.current = null;
       historyIndexRef.current = idx;
       setHistoryIndex(idx);
       applyEditStateFromHistory(stack[idx].state);
@@ -3069,7 +3979,15 @@ export const App: React.FC = () => {
 
   const commitAllDirtyPendingTools = useCallback(
     (opts: { silent?: boolean; clearOverlay?: boolean } = {}) => {
-      const tools: PendingToolKey[] = ['crop', 'geometry', 'masks', 'spot', 'text'];
+      const tools: PendingToolKey[] = [
+        'crop',
+        'geometry',
+        'masks',
+        'spot',
+        'lensBlur',
+        'retouch',
+        'text',
+      ];
       tools.forEach((t) => {
         commitPendingToolIfChanged(t, { silent: opts.silent });
       });
@@ -3134,7 +4052,12 @@ export const App: React.FC = () => {
             ...editStateRef.current,
             rotation: baseline.geometry.rotation,
             straighten: baseline.geometry.straighten,
+            perspective: clonePerspectiveState(baseline.geometry.perspective),
           };
+          guidedUprightActiveRef.current = false;
+          setGuidedUprightActive(false);
+          guidedActiveLineIndexRef.current = -1;
+          setGuidedActiveLineIndex(-1);
         } else if (tool === 'masks') {
           const restoredMasks = cloneMasksList(baseline.masks);
           restored = { ...editStateRef.current, masks: restoredMasks };
@@ -3151,6 +4074,32 @@ export const App: React.FC = () => {
             selectedSpotIndexRef.current = nextIdx;
             setSelectedSpotIndex(nextIdx);
           }
+        } else if (tool === 'lensBlur') {
+          restored = {
+            ...editStateRef.current,
+            lensBlur: cloneLensBlurState(baseline.lensBlur),
+          };
+          lensBlurDragRef.current = null;
+          lensBlurPointersRef.current.clear();
+          lensBlurBrushCursorRef.current = null;
+        } else if (tool === 'retouch') {
+          const restoredSpots = cloneSpotsList(baseline.spot);
+          restored = {
+            ...editStateRef.current,
+            retouch: cloneRetouchState(baseline.retouch),
+            spots: restoredSpots,
+          };
+          if (selectedSpotIndexRef.current >= restoredSpots.length) {
+            const nextIdx = restoredSpots.length - 1;
+            selectedSpotIndexRef.current = nextIdx;
+            setSelectedSpotIndex(nextIdx);
+          }
+          retouchBrushDragRef.current = null;
+          retouchBrushCursorRef.current = null;
+          retouchTapBlemishModeRef.current = false;
+          setRetouchTapBlemishMode(false);
+          retouchHoldingBeforeRef.current = false;
+          setRetouchHoldingBefore(false);
         } else if (tool === 'text') {
           const restoredText = cloneTextLayers(baseline.text);
           restored = { ...editStateRef.current, textLayers: restoredText };
@@ -3163,6 +4112,36 @@ export const App: React.FC = () => {
         editStateRef.current = restored;
         setEditState(restored);
         syncPendingBaselinesFromState(restored);
+      }
+
+      if (tool === 'lensBlur') {
+        lensBlurDragRef.current = null;
+        lensBlurPointersRef.current.clear();
+        lensBlurBrushCursorRef.current = null;
+      }
+
+      if (tool === 'retouch') {
+        retouchBrushDragRef.current = null;
+        retouchBrushCursorRef.current = null;
+        retouchTapBlemishModeRef.current = false;
+        setRetouchTapBlemishMode(false);
+        retouchHoldingBeforeRef.current = false;
+        setRetouchHoldingBefore(false);
+      }
+
+      if (tool === 'geometry') {
+        guidedUprightActiveRef.current = false;
+        setGuidedUprightActive(false);
+        guidedActiveLineIndexRef.current = -1;
+        setGuidedActiveLineIndex(-1);
+      }
+
+      if (tool === 'masks') {
+        aiTapModeActiveRef.current = false;
+        setAiTapModeActive(false);
+        aiTapTargetMaskIdRef.current = null;
+        setAiMaskError(null);
+        setAiMaskWarning(null);
       }
 
       if (activeOverlayToolRef.current === tool) {
@@ -3207,7 +4186,6 @@ export const App: React.FC = () => {
         setPhoneSheetState('half');
       } else {
         setRightPanelOpen(true);
-        setTutorialTabletMode('tools');
         const nextMap = { ...desktopOpenSectionsRef.current, [key]: true };
         extraDesktopKeys.forEach((k) => {
           nextMap[k] = true;
@@ -3228,6 +4206,7 @@ export const App: React.FC = () => {
         break;
       case 'import':
       case 'library':
+      case 'search-by-content':
         setSettingsOpen(false);
         setActiveView('library');
         break;
@@ -3252,7 +4231,11 @@ export const App: React.FC = () => {
       case 'crop-geometry':
         openEditorTool('crop');
         break;
+      case 'perspective-fix':
+        openEditorTool('geometry');
+        break;
       case 'presets':
+      case 'suggested-presets':
         setSettingsOpen(false);
         setActiveView('editor');
         setIsMaximized(false);
@@ -3264,9 +4247,6 @@ export const App: React.FC = () => {
           setActiveTab('presets');
           phoneSheetStateRef.current = 'half';
           setPhoneSheetState('half');
-        } else if (viewportTierRef.current === 'tablet') {
-          setRightPanelOpen(true);
-          setTutorialTabletMode('presets');
         } else {
           setLeftPanelOpen(true);
           setTutorialLeftSection('presets');
@@ -3277,6 +4257,21 @@ export const App: React.FC = () => {
         break;
       case 'masks-spots':
         openEditorTool('masks');
+        break;
+      case 'ai-masking':
+        openEditorTool('masks');
+        window.setTimeout(() => {
+          document.getElementById('ai-masking-section')?.scrollIntoView({
+            behavior: 'auto',
+            block: 'nearest',
+          });
+        }, 60);
+        break;
+      case 'lens-blur':
+        openEditorTool('lensBlur');
+        break;
+      case 'retouch':
+        openEditorTool('retouch');
         break;
       case 'detail-effects-grading':
         openEditorTool('detail');
@@ -3297,6 +4292,9 @@ export const App: React.FC = () => {
         setActiveView('editor');
         setIsMaximized(false);
         isMaximizedRef.current = false;
+        break;
+      case 'quick-actions':
+        openEditorTool('quick');
         break;
       case 'backup-finish':
         setSettingsOpen(true);
@@ -3339,7 +4337,6 @@ export const App: React.FC = () => {
 
     setTutorialLeftSection(null);
     setTutorialRightSection(null);
-    setTutorialTabletMode(null);
     setTutorialStepIndex(0);
     setTutorialOpen(true);
   }, [activeView, leftPanelOpen, rightPanelOpen]);
@@ -3356,7 +4353,6 @@ export const App: React.FC = () => {
     setSettingsOpen(false);
     setTutorialLeftSection(null);
     setTutorialRightSection(null);
-    setTutorialTabletMode(null);
 
     const snap = tutorialSnapshotRef.current;
     tutorialSnapshotRef.current = null;
@@ -3402,6 +4398,83 @@ export const App: React.FC = () => {
       setPsdWarning({ open: true, message, resolve });
     });
   }, []);
+
+  // ---- Portrait Retouch on-device face detection ----
+  const triggerRetouchFaceDetect = useCallback(
+    async (forceRedetect = false) => {
+      const meta = activePhotoMetaRef.current;
+      const { previewSourceCanvas } = getOffscreenCanvases();
+      if (!meta || !previewSourceCanvas.width || !previewSourceCanvas.height) return;
+
+      if (!forceRedetect) {
+        const cached = getEphemeralFacesForKey(meta.id);
+        if (cached) {
+          retouchFacesRef.current = cached;
+          setRetouchFaces(cached);
+          setRetouchHasAttemptedDetect(true);
+          updateRetouchOverlayLayout();
+          return;
+        }
+      }
+
+      const gen = ++retouchDetectGenRef.current;
+      setRetouchDetecting(true);
+      setRetouchModelError(null);
+      setRetouchProgress({
+        phase: 'checking',
+        label: 'Checking Face Retouch model…',
+        pct: 10,
+        firstTimeDownload: false,
+      });
+
+      const res = await detectFacesOnSource({
+        source: previewSourceCanvas,
+        width: previewSourceCanvas.width,
+        height: previewSourceCanvas.height,
+        cacheKey: meta.id,
+        forceRedetect,
+        onProgress: (p) => {
+          if (retouchDetectGenRef.current === gen) {
+            setRetouchProgress(p);
+          }
+        },
+      });
+
+      if (retouchDetectGenRef.current !== gen || activePhotoMetaRef.current?.id !== meta.id) {
+        return;
+      }
+
+      setRetouchDetecting(false);
+      setRetouchProgress(null);
+      setRetouchHasAttemptedDetect(true);
+
+      if (res.modelFailed) {
+        setRetouchModelError(res.modelFailed);
+        retouchFacesRef.current = [];
+        setRetouchFaces([]);
+      } else {
+        setRetouchModelError(null);
+        retouchFacesRef.current = res.faces;
+        setRetouchFaces(res.faces);
+        if (
+          editStateRef.current.retouch.selectedFaceIndex >= 0 &&
+          editStateRef.current.retouch.selectedFaceIndex >= res.faces.length
+        ) {
+          const nextRt: RetouchState = {
+            ...editStateRef.current.retouch,
+            selectedFaceIndex: -1,
+          };
+          const nextEdit = { ...editStateRef.current, retouch: nextRt };
+          editStateRef.current = nextEdit;
+          setEditState(nextEdit);
+        }
+      }
+
+      renderPreviewNow(false);
+      updateRetouchOverlayLayout();
+    },
+    [getOffscreenCanvases, renderPreviewNow, updateRetouchOverlayLayout]
+  );
 
   const openPhotoInEditor = useCallback(
     async (summaryOrRecord: PhotoRecord) => {
@@ -3606,9 +4679,18 @@ export const App: React.FC = () => {
       syncPendingBaselinesFromState(loadedState);
       activeOverlayToolRef.current = null;
       setActiveOverlayTool(null);
+      guidedUprightActiveRef.current = false;
+      setGuidedUprightActive(false);
+      guidedActiveLineIndexRef.current = -1;
+      setGuidedActiveLineIndex(-1);
       const firstMask = loadedState.masks[0]?.id || null;
       selectedMaskIdRef.current = firstMask;
       setSelectedMaskId(firstMask);
+      aiTapModeActiveRef.current = false;
+      setAiTapModeActive(false);
+      aiTapTargetMaskIdRef.current = null;
+      setAiMaskError(null);
+      setAiMaskWarning(null);
       const lastSpotIdx = loadedState.spots.length - 1;
       selectedSpotIndexRef.current = lastSpotIdx;
       setSelectedSpotIndex(lastSpotIdx);
@@ -3617,6 +4699,24 @@ export const App: React.FC = () => {
       setSelectedTextId(lastTextId);
       showTextRef.current = true;
       setShowText(true);
+      lensBlurDragRef.current = null;
+      lensBlurPointersRef.current.clear();
+      lensBlurBrushCursorRef.current = null;
+      retouchDetectGenRef.current += 1;
+      retouchBrushDragRef.current = null;
+      retouchBrushCursorRef.current = null;
+      retouchTapBlemishModeRef.current = false;
+      setRetouchTapBlemishMode(false);
+      retouchHoldingBeforeRef.current = false;
+      setRetouchHoldingBefore(false);
+      setRetouchModelError(null);
+      setRetouchProgress(null);
+      setRetouchDetecting(false);
+      const cachedFaces = getEphemeralFacesForKey(updatedMeta.id) || [];
+      retouchFacesRef.current = cachedFaces;
+      setRetouchFaces(cachedFaces);
+      setRetouchHasAttemptedDetect(Boolean(getEphemeralFacesForKey(updatedMeta.id)));
+      setAdaptiveRefreshTick(0);
       resetHistoryForLoadedPhoto(loadedState);
 
       zoomModeRef.current = 'fit';
@@ -3644,6 +4744,9 @@ export const App: React.FC = () => {
           void ensureBundledFontsLoaded(loadedState.textLayers).then(() => {
             updateTextOverlayLayout();
           });
+        }
+        if (isRetouchActive(loadedState.retouch) && !loadedState.retouch.manualMode) {
+          void triggerRetouchFaceDetect(false);
         }
       });
 
@@ -3716,6 +4819,7 @@ export const App: React.FC = () => {
       showToast,
       syncPendingBaselinesFromState,
       syncZoomIndicatorState,
+      triggerRetouchFaceDetect,
       updateTextOverlayLayout,
     ]
   );
@@ -3828,6 +4932,28 @@ export const App: React.FC = () => {
               }
             }
 
+            let initialTags: PhotoRecord['tags'] = [];
+            let initialTagsScannedAt = 0;
+            if (settingsRef.current.autoTagPhotos && (thumbBlob || finalBlob)) {
+              try {
+                const scanRes = await scanPhotoBlobForContentTags(thumbBlob || finalBlob, {
+                  useAiModel: true,
+                  onModelProgress: (mp) => {
+                    setTagModelProgress(mp.pct >= 100 ? null : mp);
+                  },
+                });
+                setTagModelProgress(null);
+                initialTags = scanRes.tags;
+                if (scanRes.modelUsed) {
+                  initialTagsScannedAt = Date.now();
+                } else if (scanRes.modelError) {
+                  setTagModelError(scanRes.modelError);
+                }
+              } catch {
+                setTagModelProgress(null);
+              }
+            }
+
             const initialEdit = createDefaultEditState();
             const record: PhotoRecord = {
               id: generateId('photo'),
@@ -3848,6 +4974,8 @@ export const App: React.FC = () => {
               flag: 'none',
               albumIds: activeAlbumId ? [activeAlbumId] : [],
               snapshots: [],
+              tags: initialTags,
+              tagsScannedAt: initialTagsScannedAt,
               dateTaken,
               editState: initialEdit,
               hasEdits: false,
@@ -3935,6 +5063,9 @@ export const App: React.FC = () => {
         }
         activeOverlayToolRef.current = tab;
         setActiveOverlayTool(tab);
+        if (tab === 'retouch') {
+          void triggerRetouchFaceDetect(false);
+        }
       } else if (prevOverlay !== null) {
         activeOverlayToolRef.current = null;
         setActiveOverlayTool(null);
@@ -3942,7 +5073,7 @@ export const App: React.FC = () => {
 
       requestAnimationFrame(() => renderPreviewNow(false));
     },
-    [commitPendingToolIfChanged, renderPreviewNow, syncPendingBaselinesFromState]
+    [commitPendingToolIfChanged, renderPreviewNow, syncPendingBaselinesFromState, triggerRetouchFaceDetect]
   );
 
   // Desktop / Tablet section accordion & rail actions
@@ -3952,6 +5083,11 @@ export const App: React.FC = () => {
       const nextMap = { ...desktopOpenSectionsRef.current, [key]: nextOpen };
       desktopOpenSectionsRef.current = nextMap;
       setDesktopOpenSections(nextMap);
+      try {
+        localStorage.setItem(DESKTOP_OPEN_SECTIONS_STORAGE_KEY, JSON.stringify(nextMap));
+      } catch {
+        // ignore
+      }
 
       focusedDesktopToolRef.current = key;
       setFocusedDesktopTool(key);
@@ -3966,6 +5102,9 @@ export const App: React.FC = () => {
           }
           activeOverlayToolRef.current = key;
           setActiveOverlayTool(key);
+          if (key === 'retouch') {
+            void triggerRetouchFaceDetect(false);
+          }
         } else if (activeOverlayToolRef.current !== null) {
           commitPendingToolIfChanged(activeOverlayToolRef.current, { silent: true });
           activeOverlayToolRef.current = null;
@@ -3979,7 +5118,7 @@ export const App: React.FC = () => {
 
       requestAnimationFrame(() => renderPreviewNow(false));
     },
-    [commitPendingToolIfChanged, renderPreviewNow, syncPendingBaselinesFromState]
+    [commitPendingToolIfChanged, renderPreviewNow, syncPendingBaselinesFromState, triggerRetouchFaceDetect]
   );
 
   const handleFocusDesktopSection = useCallback(
@@ -3987,6 +5126,11 @@ export const App: React.FC = () => {
       const nextMap = { ...desktopOpenSectionsRef.current, [key]: true };
       desktopOpenSectionsRef.current = nextMap;
       setDesktopOpenSections(nextMap);
+      try {
+        localStorage.setItem(DESKTOP_OPEN_SECTIONS_STORAGE_KEY, JSON.stringify(nextMap));
+      } catch {
+        // ignore
+      }
       focusedDesktopToolRef.current = key;
       setFocusedDesktopTool(key);
 
@@ -3999,6 +5143,9 @@ export const App: React.FC = () => {
         }
         activeOverlayToolRef.current = key;
         setActiveOverlayTool(key);
+        if (key === 'retouch') {
+          void triggerRetouchFaceDetect(false);
+        }
       } else if (activeOverlayToolRef.current !== null) {
         commitPendingToolIfChanged(activeOverlayToolRef.current, { silent: true });
         activeOverlayToolRef.current = null;
@@ -4007,7 +5154,7 @@ export const App: React.FC = () => {
 
       requestAnimationFrame(() => renderPreviewNow(false));
     },
-    [commitPendingToolIfChanged, renderPreviewNow, syncPendingBaselinesFromState]
+    [commitPendingToolIfChanged, renderPreviewNow, syncPendingBaselinesFromState, triggerRetouchFaceDetect]
   );
 
   const handleInteractDesktopSection = useCallback(
@@ -4022,6 +5169,9 @@ export const App: React.FC = () => {
           syncPendingBaselinesFromState(editStateRef.current);
           activeOverlayToolRef.current = key;
           setActiveOverlayTool(key);
+          if (key === 'retouch') {
+            void triggerRetouchFaceDetect(false);
+          }
           requestAnimationFrame(() => renderPreviewNow(false));
         }
       } else if (activeOverlayToolRef.current !== null) {
@@ -4031,7 +5181,7 @@ export const App: React.FC = () => {
         requestAnimationFrame(() => renderPreviewNow(false));
       }
     },
-    [commitPendingToolIfChanged, renderPreviewNow, syncPendingBaselinesFromState]
+    [commitPendingToolIfChanged, renderPreviewNow, syncPendingBaselinesFromState, triggerRetouchFaceDetect]
   );
 
   // Star rating in editor (persists directly in metadata; creates NO Undo/Redo step)
@@ -4404,6 +5554,9 @@ export const App: React.FC = () => {
         showToast(`Maximum ${maskUtils.MAX_MASKS} masks allowed`, 2000);
         return;
       }
+      aiTapModeActiveRef.current = false;
+      setAiTapModeActive(false);
+      aiTapTargetMaskIdRef.current = null;
       const img = originalImageRef.current;
       const srcW = img ? getSourceWidth(img) : 1000;
       const srcH = img ? getSourceHeight(img) : 1000;
@@ -4430,6 +5583,356 @@ export const App: React.FC = () => {
     [renderPreviewNow, showToast]
   );
 
+  const runAiSegmentation = useCallback(
+    async (
+      type: AiMaskType,
+      opts: { tapPoint?: { x: number; y: number }; replaceMaskId?: string | null } = {}
+    ) => {
+      if (aiBusyRef.current) return;
+      const img = originalImageRef.current;
+      if (!img) {
+        showToast('Open a photo first to run AI Masking', 2000);
+        return;
+      }
+      const existingMasks = editStateRef.current.masks;
+      const replaceTarget = opts.replaceMaskId
+        ? existingMasks.find((m) => m.id === opts.replaceMaskId && m.type === type)
+        : null;
+      if (!replaceTarget && existingMasks.length >= maskUtils.MAX_MASKS) {
+        showToast(`Maximum ${maskUtils.MAX_MASKS} masks allowed`, 2200);
+        return;
+      }
+
+      aiBusyRef.current = true;
+      setAiMaskError(null);
+      setAiMaskWarning(null);
+      setAiMaskProgress({
+        phase: 'checking',
+        label: 'Checking on-device AI model...',
+        pct: 4,
+        firstTimeDownload: false,
+      });
+
+      try {
+        const srcW = getSourceWidth(img);
+        const srcH = getSourceHeight(img);
+        const res = await generateAiMaskForPhoto({
+          source: img,
+          sourceWidth: srcW,
+          sourceHeight: srcH,
+          type,
+          tapPoint: opts.tapPoint,
+          onProgress: (p) => {
+            setAiMaskProgress({ ...p });
+          },
+        });
+
+        let targetId: string;
+        let nextMasks: MaskItem[];
+
+        if (replaceTarget && isAiMask(replaceTarget)) {
+          const refined = applyAiMaskRefinement(
+            res.baseData,
+            res.maskWidth,
+            res.maskHeight,
+            replaceTarget.feather,
+            replaceTarget.smoothEdges,
+            replaceTarget.invert
+          );
+          const updated: AiMask & { maskVersion?: number } = {
+            ...replaceTarget,
+            maskWidth: res.maskWidth,
+            maskHeight: res.maskHeight,
+            baseData: res.baseData,
+            maskData: refined,
+            tapPoints: opts.tapPoint ? [opts.tapPoint] : [],
+            maskVersion: ((replaceTarget as AiMask & { maskVersion?: number }).maskVersion || 1) + 1,
+          };
+          targetId = updated.id;
+          nextMasks = editStateRef.current.masks.map((m) => (m.id === targetId ? updated : m));
+        } else {
+          const sameTypeCount = editStateRef.current.masks.filter((m) => m.type === type).length;
+          const baseName = AI_MASK_LABELS[type];
+          const label = sameTypeCount > 0 ? `${baseName} ${sameTypeCount + 1}` : baseName;
+          const baseMask = maskUtils.createDefaultMask(type, generateId('mask'), {
+            imageWidth: res.maskWidth,
+            imageHeight: res.maskHeight,
+            name: label,
+            visible: true,
+          }) as AiMask & { maskVersion?: number };
+          const populated: AiMask & { maskVersion?: number } = {
+            ...baseMask,
+            maskWidth: res.maskWidth,
+            maskHeight: res.maskHeight,
+            baseData: res.baseData,
+            maskData: res.maskData,
+            personLabels: res.personLabels,
+            personCount: res.personCount,
+            personIndex: 0,
+            tapPoints: opts.tapPoint ? [opts.tapPoint] : [],
+            maskVersion: (baseMask.maskVersion || 1) + 1,
+          };
+          targetId = populated.id;
+          nextMasks = [...editStateRef.current.masks, populated];
+        }
+
+        const next: EditState = { ...editStateRef.current, masks: nextMasks };
+        editStateRef.current = next;
+        setEditState(next);
+        selectedMaskIdRef.current = targetId;
+        setSelectedMaskId(targetId);
+
+        if (type === 'ai_tap') {
+          aiTapTargetMaskIdRef.current = targetId;
+        } else {
+          aiTapModeActiveRef.current = false;
+          setAiTapModeActive(false);
+          aiTapTargetMaskIdRef.current = null;
+        }
+
+        brushEraseModeRef.current = false;
+        setBrushEraseMode(false);
+        showMaskOverlayRef.current = true;
+        setShowMaskOverlay(true);
+
+        if (activeOverlayToolRef.current !== 'masks') {
+          activeOverlayToolRef.current = 'masks';
+          setActiveOverlayTool('masks');
+        }
+        if (res.warning) {
+          setAiMaskWarning(res.warning);
+        }
+        renderPreviewNow(false);
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Unable to run AI masking on this device.';
+        setAiMaskError(msg);
+      } finally {
+        aiBusyRef.current = false;
+        setAiMaskProgress(null);
+      }
+    },
+    [renderPreviewNow, showToast]
+  );
+
+  const handleCreateAiMask = useCallback(
+    (type: AiMaskType) => {
+      if (activeOverlayToolRef.current !== 'masks') {
+        activeOverlayToolRef.current = 'masks';
+        setActiveOverlayTool('masks');
+      }
+      if (type === 'ai_tap') {
+        if (aiTapModeActiveRef.current && aiTapTargetMaskIdRef.current === null) {
+          aiTapModeActiveRef.current = false;
+          setAiTapModeActive(false);
+          updateMaskOverlayLayout();
+          return;
+        }
+        if (editStateRef.current.masks.length >= maskUtils.MAX_MASKS) {
+          showToast(`Maximum ${maskUtils.MAX_MASKS} masks allowed`, 2000);
+          return;
+        }
+        setAiMaskError(null);
+        setAiMaskWarning(null);
+        aiTapTargetMaskIdRef.current = null;
+        aiTapModeActiveRef.current = true;
+        setAiTapModeActive(true);
+        showMaskOverlayRef.current = true;
+        setShowMaskOverlay(true);
+        updateMaskOverlayLayout();
+        return;
+      }
+      void runAiSegmentation(type);
+    },
+    [runAiSegmentation, showToast, updateMaskOverlayLayout]
+  );
+
+  const handleToggleAiTapMode = useCallback(
+    (explicit?: boolean) => {
+      const next = explicit !== undefined ? explicit : !aiTapModeActiveRef.current;
+      aiTapModeActiveRef.current = next;
+      setAiTapModeActive(next);
+      if (next) {
+        const sel = editStateRef.current.masks.find((m) => m.id === selectedMaskIdRef.current);
+        aiTapTargetMaskIdRef.current = sel && sel.type === 'ai_tap' ? sel.id : null;
+        if (activeOverlayToolRef.current !== 'masks') {
+          activeOverlayToolRef.current = 'masks';
+          setActiveOverlayTool('masks');
+        }
+        showMaskOverlayRef.current = true;
+        setShowMaskOverlay(true);
+      }
+      updateMaskOverlayLayout();
+    },
+    [updateMaskOverlayLayout]
+  );
+
+  const handleSelectAiPerson = useCallback(
+    (personIndex: number) => {
+      const id = selectedMaskIdRef.current;
+      if (!id) return;
+      const nextMasks = editStateRef.current.masks.map((m) => {
+        if (m.id !== id || !isAiMask(m)) return m;
+        const effectiveBase = extractPersonBaseData(m.baseData, m.personLabels, personIndex);
+        const nextData = applyAiMaskRefinement(
+          effectiveBase,
+          m.maskWidth,
+          m.maskHeight,
+          m.feather,
+          m.smoothEdges,
+          m.invert
+        );
+        return {
+          ...m,
+          personIndex,
+          maskData: nextData,
+          maskVersion: ((m as AiMask & { maskVersion?: number }).maskVersion || 1) + 1,
+        };
+      });
+      const next: EditState = { ...editStateRef.current, masks: nextMasks };
+      editStateRef.current = next;
+      setEditState(next);
+      renderPreviewNow(false);
+    },
+    [renderPreviewNow]
+  );
+
+  const handleToggleMaskVisible = useCallback(
+    (id: string) => {
+      const nextMasks = editStateRef.current.masks.map((m) =>
+        m.id === id ? { ...m, visible: m.visible === false } : m
+      );
+      const next: EditState = { ...editStateRef.current, masks: nextMasks };
+      editStateRef.current = next;
+      setEditState(next);
+      renderPreviewNow(false);
+    },
+    [renderPreviewNow]
+  );
+
+  const handleRenameMask = useCallback((id: string, name: string) => {
+    const clean = name.trim().slice(0, 32);
+    if (!clean) return;
+    const nextMasks = editStateRef.current.masks.map((m) =>
+      m.id === id ? { ...m, name: clean } : m
+    );
+    const next: EditState = { ...editStateRef.current, masks: nextMasks };
+    editStateRef.current = next;
+    setEditState(next);
+  }, []);
+
+  const handleDuplicateMask = useCallback(
+    (id: string) => {
+      const masks = editStateRef.current.masks;
+      if (masks.length >= maskUtils.MAX_MASKS) {
+        showToast(`Maximum ${maskUtils.MAX_MASKS} masks allowed`, 2000);
+        return;
+      }
+      const idx = masks.findIndex((m) => m.id === id);
+      if (idx < 0) return;
+      const cloned = maskUtils.cloneMasks([masks[idx]])[0];
+      if (!cloned) return;
+      cloned.id = generateId('mask');
+      const fallbackBase = isAiMaskType(masks[idx].type)
+        ? AI_MASK_LABELS[masks[idx].type]
+        : masks[idx].type === 'radial'
+          ? 'Radial'
+          : masks[idx].type === 'brush'
+            ? 'Brush'
+            : 'Linear';
+      const origName = masks[idx].name?.trim() || `${fallbackBase} ${idx + 1}`;
+      cloned.name = `${origName} Copy`.slice(0, 32);
+
+      const nextMasks = [...masks.slice(0, idx + 1), cloned, ...masks.slice(idx + 1)];
+      const next: EditState = { ...editStateRef.current, masks: nextMasks };
+      editStateRef.current = next;
+      setEditState(next);
+      selectedMaskIdRef.current = cloned.id;
+      setSelectedMaskId(cloned.id);
+      renderPreviewNow(false);
+    },
+    [renderPreviewNow, showToast]
+  );
+
+  const handleCombineMasks = useCallback(
+    (otherId: string, op: MaskCombineOp) => {
+      const masks = editStateRef.current.masks;
+      const active = masks.find((m) => m.id === selectedMaskIdRef.current) || masks[0];
+      const other = masks.find((m) => m.id === otherId);
+      if (!active || !other || active.id === other.id) return;
+
+      const img = originalImageRef.current;
+      const aspect = img ? getSourceWidth(img) / Math.max(1, getSourceHeight(img)) : 1;
+      const combined = combineMasksToGrid(active, other, op, aspect);
+
+      const nextMasks = masks.map((m) => {
+        if (m.id !== active.id) return m;
+        if (isAiMask(m)) {
+          return {
+            ...m,
+            maskWidth: combined.maskWidth,
+            maskHeight: combined.maskHeight,
+            baseData: combined.baseData,
+            maskData: combined.maskData,
+            feather: 0,
+            smoothEdges: 0,
+            invert: false,
+            personLabels: undefined,
+            personCount: undefined,
+            personIndex: 0,
+            maskVersion: ((m as AiMask & { maskVersion?: number }).maskVersion || 1) + 1,
+          };
+        }
+        if (m.type === 'brush') {
+          return {
+            ...m,
+            maskWidth: combined.maskWidth,
+            maskHeight: combined.maskHeight,
+            maskData: combined.maskData,
+            maskVersion: ((m as BrushMask & { maskVersion?: number }).maskVersion || 1) + 1,
+          };
+        }
+        const aiReplacement: AiMask & { maskVersion?: number } = {
+          id: m.id,
+          type: 'ai_subject',
+          name: m.name || 'Combined Mask',
+          visible: m.visible !== false,
+          exposure: m.exposure,
+          contrast: m.contrast,
+          highlights: m.highlights,
+          shadows: m.shadows,
+          temperature: m.temperature,
+          tint: m.tint ?? 0,
+          saturation: m.saturation,
+          clarity: m.clarity ?? 0,
+          dehaze: m.dehaze ?? 0,
+          sharpen: m.sharpen ?? 0,
+          noise: m.noise ?? 0,
+          brushSize: 32,
+          feather: 0,
+          smoothEdges: 0,
+          invert: false,
+          maskWidth: combined.maskWidth,
+          maskHeight: combined.maskHeight,
+          baseData: combined.baseData,
+          maskData: combined.maskData,
+          maskVersion: 2,
+        };
+        return aiReplacement;
+      });
+
+      const next: EditState = { ...editStateRef.current, masks: nextMasks };
+      editStateRef.current = next;
+      setEditState(next);
+      showMaskOverlayRef.current = true;
+      setShowMaskOverlay(true);
+      renderPreviewNow(false);
+    },
+    [renderPreviewNow]
+  );
+
   const handleDeleteMask = useCallback(
     (id: string) => {
       const nextMasks = editStateRef.current.masks.filter((m) => m.id !== id);
@@ -4439,6 +5942,665 @@ export const App: React.FC = () => {
       const nextSel = nextMasks[0]?.id || null;
       selectedMaskIdRef.current = nextSel;
       setSelectedMaskId(nextSel);
+      if (aiTapTargetMaskIdRef.current === id) {
+        aiTapTargetMaskIdRef.current = null;
+      }
+      renderPreviewNow(false);
+    },
+    [renderPreviewNow]
+  );
+
+  // ---- Lens Blur interactive overlay handlers ----
+  const onLensBlurPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      const img = originalImageRef.current;
+      const canvas = lensBlurOverlayRef.current;
+      if (
+        !img ||
+        !canvas ||
+        activeOverlayToolRef.current !== 'lensBlur' ||
+        isComparingOriginalRef.current ||
+        isShowingOriginalImgRef.current
+      ) {
+        return;
+      }
+      const rect = canvas.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      const dispRect = getDisplayedCanvasRect();
+      const tx = buildMaskTransformContext(
+        getSourceWidth(img),
+        getSourceHeight(img),
+        dispRect,
+        editStateRef.current,
+        true
+      );
+      if (!tx) return;
+
+      const lb = editStateRef.current.lensBlur;
+      const uv = overlayPxToSourceUv(px, py, tx);
+
+      // Two-finger pinch/rotate for Radial ellipse
+      if (lb.focusType === 'radial' && lensBlurPointersRef.current.size === 1 && lensBlurDragRef.current) {
+        lensBlurPointersRef.current.set(e.pointerId, { x: px, y: py });
+        e.stopPropagation();
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+        const pts = Array.from(lensBlurPointersRef.current.values());
+        const dx = pts[1].x - pts[0].x;
+        const dy = pts[1].y - pts[0].y;
+        lensBlurDragRef.current = {
+          kind: 'radial_pinch',
+          startDist: Math.max(12, Math.hypot(dx, dy)),
+          startAngleRad: Math.atan2(dy, dx),
+          startMidPx: { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 },
+          origRx: lb.radialRx,
+          origRy: lb.radialRy,
+          origAngle: lb.radialAngle,
+          origCx: lb.radialCx,
+          origCy: lb.radialCy,
+          tx,
+        };
+        return;
+      }
+
+      if (lb.focusType === 'brush') {
+        e.stopPropagation();
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+        lensBlurPointersRef.current.clear();
+        lensBlurPointersRef.current.set(e.pointerId, { x: px, y: py });
+        lensBlurBrushCursorRef.current = { x: px, y: py };
+
+        const allocatedLb = ensureLensBlurBrushAllocated(lb);
+        const clonedLb: LensBlurState = {
+          ...allocatedLb,
+          enabled: true,
+          brushData: new Uint8Array(allocatedLb.brushData),
+        };
+        const stroke: LensBlurBrushStrokeState = {
+          baseData: new Uint8Array(clonedLb.brushData),
+          strokeAlpha: new Float32Array(clonedLb.brushData.length),
+          erase: lensBlurBrushEraseModeRef.current,
+          lastUv: uv,
+          painted: false,
+        };
+        const rPx = getLensBlurBrushOverlayRadiusPx(clonedLb.brushSize, tx.rectW, tx.rectH);
+        const pxPerUvX = Math.max(4, tx.rectW);
+        const pxPerUvY = Math.max(4, tx.rectH);
+        stampLensBlurBrushSegment(clonedLb, stroke, uv, uv, pxPerUvX, pxPerUvY, rPx);
+
+        const next: EditState = { ...editStateRef.current, lensBlur: clonedLb };
+        editStateRef.current = next;
+        setEditState(next);
+        lensBlurDragRef.current = { kind: 'brush', stroke };
+        updateLensBlurOverlayLayout();
+        schedulePreviewRender(true);
+        return;
+      }
+
+      if (lb.focusType === 'radial') {
+        const handles = getLensBlurRadialHandlesUv(lb, tx.aspect);
+        const pCenter = sourceUvToOverlayPx(handles.center.u, handles.center.v, tx);
+        const pRotate = sourceUvToOverlayPx(handles.rotate.u, handles.rotate.v, tx);
+
+        const captureRadialDrag = (drag: LensBlurDragState) => {
+          e.stopPropagation();
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
+          lensBlurPointersRef.current.clear();
+          lensBlurPointersRef.current.set(e.pointerId, { x: px, y: py });
+          lensBlurDragRef.current = drag;
+        };
+
+        if (Math.hypot(px - pRotate.x, py - pRotate.y) <= MASK_HANDLE_HIT_RADIUS + 4) {
+          captureRadialDrag({
+            kind: 'radial_rotate',
+            centerPx: pCenter,
+            startAngleRad: Math.atan2(py - pCenter.y, px - pCenter.x),
+            origAngle: lb.radialAngle || 0,
+          });
+          return;
+        }
+        for (const handle of ['left', 'right', 'top', 'bottom'] as const) {
+          const pt = sourceUvToOverlayPx(handles[handle].u, handles[handle].v, tx);
+          if (Math.hypot(px - pt.x, py - pt.y) <= MASK_HANDLE_HIT_RADIUS + 3) {
+            captureRadialDrag({ kind: 'radial_rim', handle });
+            return;
+          }
+        }
+        const dx = (uv.u - lb.radialCx) * tx.aspect;
+        const dy = uv.v - lb.radialCy;
+        const cosA = Math.cos(lb.radialAngle || 0);
+        const sinA = Math.sin(lb.radialAngle || 0);
+        const lx = dx * cosA + dy * sinA;
+        const ly = -dx * sinA + dy * cosA;
+        const normR = Math.hypot(lx / Math.max(0.03, lb.radialRx), ly / Math.max(0.03, lb.radialRy));
+        if (Math.hypot(px - pCenter.x, py - pCenter.y) <= MASK_HANDLE_HIT_RADIUS + 6 || normR <= 1.08) {
+          captureRadialDrag({
+            kind: 'radial_center',
+            startUv: uv,
+            origCx: lb.radialCx,
+            origCy: lb.radialCy,
+          });
+          return;
+        }
+        return;
+      }
+
+      if (lb.focusType === 'linear') {
+        const handles = getLensBlurLinearHandlesUv(lb, tx.aspect);
+        const p1 = sourceUvToOverlayPx(handles.p1.u, handles.p1.v, tx);
+        const p2 = sourceUvToOverlayPx(handles.p2.u, handles.p2.v, tx);
+        const pMid = sourceUvToOverlayPx(handles.mid.u, handles.mid.v, tx);
+        const pRot1 = sourceUvToOverlayPx(handles.rot1.u, handles.rot1.v, tx);
+        const pRot2 = sourceUvToOverlayPx(handles.rot2.u, handles.rot2.v, tx);
+
+        const captureLinearDrag = (drag: LensBlurDragState) => {
+          e.stopPropagation();
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
+          lensBlurPointersRef.current.clear();
+          lensBlurPointersRef.current.set(e.pointerId, { x: px, y: py });
+          lensBlurDragRef.current = drag;
+        };
+
+        if (
+          Math.hypot(px - pRot1.x, py - pRot1.y) <= MASK_HANDLE_HIT_RADIUS + 3 ||
+          Math.hypot(px - pRot2.x, py - pRot2.y) <= MASK_HANDLE_HIT_RADIUS + 3
+        ) {
+          captureLinearDrag({
+            kind: 'linear_rotate',
+            centerPx: pMid,
+            startAngleRad: Math.atan2(py - pMid.y, px - pMid.x),
+            origX1: lb.linearX1,
+            origY1: lb.linearY1,
+            origX2: lb.linearX2,
+            origY2: lb.linearY2,
+            aspect: tx.aspect,
+          });
+          return;
+        }
+        if (Math.hypot(px - p1.x, py - p1.y) <= MASK_HANDLE_HIT_RADIUS + 4) {
+          captureLinearDrag({ kind: 'linear_p1' });
+          return;
+        }
+        if (Math.hypot(px - p2.x, py - p2.y) <= MASK_HANDLE_HIT_RADIUS + 4) {
+          captureLinearDrag({ kind: 'linear_p2' });
+          return;
+        }
+        const relX = (uv.u - handles.geom.midX) * tx.aspect;
+        const relY = uv.v - handles.geom.midY;
+        const signedProj = relX * handles.geom.nx + relY * handles.geom.ny;
+        const pxPerUv = Math.max(40, (tx.rectW + tx.rectH) * 0.5);
+        const distLine1Px = Math.abs(signedProj + handles.geom.halfBand) * pxPerUv;
+        const distLine2Px = Math.abs(signedProj - handles.geom.halfBand) * pxPerUv;
+
+        if (distLine1Px <= 16) {
+          captureLinearDrag({ kind: 'linear_p1' });
+          return;
+        }
+        if (distLine2Px <= 16) {
+          captureLinearDrag({ kind: 'linear_p2' });
+          return;
+        }
+        if (
+          Math.hypot(px - pMid.x, py - pMid.y) <= MASK_HANDLE_HIT_RADIUS + 6 ||
+          Math.abs(signedProj) <= handles.geom.halfBand
+        ) {
+          captureLinearDrag({
+            kind: 'linear_move',
+            startUv: uv,
+            origX1: lb.linearX1,
+            origY1: lb.linearY1,
+            origX2: lb.linearX2,
+            origY2: lb.linearY2,
+          });
+        }
+      }
+    },
+    [getDisplayedCanvasRect, schedulePreviewRender, updateLensBlurOverlayLayout]
+  );
+
+  const onLensBlurPointerMove = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      const img = originalImageRef.current;
+      const canvas = lensBlurOverlayRef.current;
+      if (!img || !canvas || activeOverlayToolRef.current !== 'lensBlur') return;
+      const rect = canvas.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      const dispRect = getDisplayedCanvasRect();
+      const tx = buildMaskTransformContext(
+        getSourceWidth(img),
+        getSourceHeight(img),
+        dispRect,
+        editStateRef.current,
+        true
+      );
+      if (!tx) return;
+
+      lensBlurBrushCursorRef.current = { x: px, y: py };
+      if (lensBlurPointersRef.current.has(e.pointerId)) {
+        lensBlurPointersRef.current.set(e.pointerId, { x: px, y: py });
+      }
+
+      const drag = lensBlurDragRef.current;
+      if (!drag) {
+        if (editStateRef.current.lensBlur.focusType === 'brush') {
+          updateLensBlurOverlayLayout();
+        }
+        return;
+      }
+
+      const lb = editStateRef.current.lensBlur;
+      const uv = overlayPxToSourceUv(px, py, tx);
+
+      const applyLensBlurUpdate = (nextLb: LensBlurState, fastPreview: boolean) => {
+        const next: EditState = { ...editStateRef.current, lensBlur: nextLb };
+        editStateRef.current = next;
+        setEditState(next);
+        updateLensBlurOverlayLayout();
+        if (nextLb.enabled && nextLb.blurAmount > 0) {
+          schedulePreviewRender(fastPreview);
+        }
+      };
+
+      if (drag.kind === 'brush') {
+        const clonedLb: LensBlurState = {
+          ...lb,
+          brushData: new Uint8Array(lb.brushData),
+        };
+        const rPx = getLensBlurBrushOverlayRadiusPx(clonedLb.brushSize, tx.rectW, tx.rectH);
+        const pxPerUvX = Math.max(4, tx.rectW);
+        const pxPerUvY = Math.max(4, tx.rectH);
+        stampLensBlurBrushSegment(
+          clonedLb,
+          drag.stroke,
+          drag.stroke.lastUv,
+          uv,
+          pxPerUvX,
+          pxPerUvY,
+          rPx
+        );
+        drag.stroke.lastUv = uv;
+        applyLensBlurUpdate(clonedLb, true);
+        return;
+      }
+
+      if (drag.kind === 'radial_pinch') {
+        const pts = Array.from(lensBlurPointersRef.current.values());
+        if (pts.length < 2) return;
+        const dx = pts[1].x - pts[0].x;
+        const dy = pts[1].y - pts[0].y;
+        const dist = Math.max(12, Math.hypot(dx, dy));
+        const angle = Math.atan2(dy, dx);
+        const ratio = dist / Math.max(12, drag.startDist);
+        const midX = (pts[0].x + pts[1].x) * 0.5;
+        const midY = (pts[0].y + pts[1].y) * 0.5;
+        const startMidUv = overlayPxToSourceUv(drag.startMidPx.x, drag.startMidPx.y, drag.tx);
+        const curMidUv = overlayPxToSourceUv(midX, midY, drag.tx);
+        const nextRx = Math.max(0.03, Math.min(1.5, drag.origRx * ratio));
+        const nextRy = Math.max(0.03, Math.min(1.5, drag.origRy * ratio));
+        const nextAngle = drag.origAngle + (angle - drag.startAngleRad);
+        applyLensBlurUpdate(
+          {
+            ...lb,
+            radialRx: nextRx,
+            radialRy: nextRy,
+            radialAngle: nextAngle,
+            radialCx: Math.max(-0.5, Math.min(1.5, drag.origCx + (curMidUv.u - startMidUv.u))),
+            radialCy: Math.max(-0.5, Math.min(1.5, drag.origCy + (curMidUv.v - startMidUv.v))),
+          },
+          true
+        );
+        return;
+      }
+
+      if (drag.kind === 'radial_rotate') {
+        const curAngle = Math.atan2(py - drag.centerPx.y, px - drag.centerPx.x);
+        const delta = curAngle - drag.startAngleRad;
+        applyLensBlurUpdate({ ...lb, radialAngle: drag.origAngle + delta }, true);
+        return;
+      }
+
+      if (drag.kind === 'radial_center') {
+        const du = uv.u - drag.startUv.u;
+        const dv = uv.v - drag.startUv.v;
+        applyLensBlurUpdate(
+          {
+            ...lb,
+            radialCx: Math.max(-0.5, Math.min(1.5, drag.origCx + du)),
+            radialCy: Math.max(-0.5, Math.min(1.5, drag.origCy + dv)),
+          },
+          true
+        );
+        return;
+      }
+
+      if (drag.kind === 'radial_rim') {
+        const dx = (uv.u - lb.radialCx) * tx.aspect;
+        const dy = uv.v - lb.radialCy;
+        const cosM = Math.cos(lb.radialAngle || 0);
+        const sinM = Math.sin(lb.radialAngle || 0);
+        const localX = dx * cosM + dy * sinM;
+        const localY = -dx * sinM + dy * cosM;
+        if (drag.handle === 'left' || drag.handle === 'right') {
+          applyLensBlurUpdate(
+            { ...lb, radialRx: Math.max(0.03, Math.min(1.5, Math.abs(localX))) },
+            true
+          );
+        } else {
+          applyLensBlurUpdate(
+            { ...lb, radialRy: Math.max(0.03, Math.min(1.5, Math.abs(localY))) },
+            true
+          );
+        }
+        return;
+      }
+
+      if (drag.kind === 'linear_rotate') {
+        const curAngle = Math.atan2(py - drag.centerPx.y, px - drag.centerPx.x);
+        const delta = curAngle - drag.startAngleRad;
+        const midX = (drag.origX1 + drag.origX2) * 0.5;
+        const midY = (drag.origY1 + drag.origY2) * 0.5;
+        const cosD = Math.cos(delta);
+        const sinD = Math.sin(delta);
+        const rotPoint = (x: number, y: number) => {
+          const ax = (x - midX) * drag.aspect;
+          const ay = y - midY;
+          return {
+            u: midX + (ax * cosD - ay * sinD) / drag.aspect,
+            v: midY + (ax * sinD + ay * cosD),
+          };
+        };
+        const np1 = rotPoint(drag.origX1, drag.origY1);
+        const np2 = rotPoint(drag.origX2, drag.origY2);
+        applyLensBlurUpdate(
+          {
+            ...lb,
+            linearX1: np1.u,
+            linearY1: np1.v,
+            linearX2: np2.u,
+            linearY2: np2.v,
+          },
+          true
+        );
+        return;
+      }
+
+      if (drag.kind === 'linear_p1') {
+        const dist = Math.hypot((lb.linearX2 - uv.u) * tx.aspect, lb.linearY2 - uv.v);
+        if (dist < 0.025) return;
+        applyLensBlurUpdate({ ...lb, linearX1: uv.u, linearY1: uv.v }, true);
+        return;
+      }
+
+      if (drag.kind === 'linear_p2') {
+        const dist = Math.hypot((uv.u - lb.linearX1) * tx.aspect, uv.v - lb.linearY1);
+        if (dist < 0.025) return;
+        applyLensBlurUpdate({ ...lb, linearX2: uv.u, linearY2: uv.v }, true);
+        return;
+      }
+
+      if (drag.kind === 'linear_move') {
+        const du = uv.u - drag.startUv.u;
+        const dv = uv.v - drag.startUv.v;
+        applyLensBlurUpdate(
+          {
+            ...lb,
+            linearX1: drag.origX1 + du,
+            linearY1: drag.origY1 + dv,
+            linearX2: drag.origX2 + du,
+            linearY2: drag.origY2 + dv,
+          },
+          true
+        );
+      }
+    },
+    [getDisplayedCanvasRect, schedulePreviewRender, updateLensBlurOverlayLayout]
+  );
+
+  const onLensBlurPointerUp = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      lensBlurPointersRef.current.delete(e.pointerId);
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      if (!lensBlurDragRef.current) return;
+      if (lensBlurPointersRef.current.size === 0) {
+        lensBlurDragRef.current = null;
+        if (isLensBlurActive(editStateRef.current.lensBlur)) {
+          renderPreviewNow(false);
+        } else {
+          updateLensBlurOverlayLayout();
+        }
+      }
+    },
+    [renderPreviewNow, updateLensBlurOverlayLayout]
+  );
+
+  // ---- Portrait Retouch interactive canvas handlers ----
+  const onRetouchPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      const img = originalImageRef.current;
+      const canvas = retouchOverlayRef.current;
+      if (
+        !img ||
+        !canvas ||
+        activeOverlayToolRef.current !== 'retouch' ||
+        isComparingOriginalRef.current ||
+        isShowingOriginalImgRef.current
+      ) {
+        return;
+      }
+
+      const rect = canvas.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      const dispRect = getDisplayedCanvasRect();
+      const tx = buildMaskTransformContext(
+        getSourceWidth(img),
+        getSourceHeight(img),
+        dispRect,
+        editStateRef.current,
+        true
+      );
+      if (!tx) return;
+
+      const uv = overlayPxToSourceUv(px, py, tx);
+      if (uv.u < 0 || uv.u > 1 || uv.v < 0 || uv.v > 1) return;
+
+      const rt = editStateRef.current.retouch;
+
+      // 1) Manual Skin Smoothing Brush painting
+      if (rt.manualMode) {
+        e.stopPropagation();
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+        let allocated = ensureRetouchManualBrushAllocated(rt);
+        if (allocated.manualSmoothing <= 0) {
+          allocated = { ...allocated, manualSmoothing: 40 };
+        }
+        allocated = { ...allocated, enabled: true };
+        const stroke: RetouchBrushStrokeState = {
+          baseData: new Uint8Array(allocated.manualBrushData),
+          strokeAlpha: new Float32Array(allocated.manualBrushWidth * allocated.manualBrushHeight),
+          erase: retouchBrushEraseModeRef.current,
+          lastUv: uv,
+          painted: false,
+        };
+        const rPx = getRetouchBrushOverlayRadiusPx(allocated.manualBrushSize, tx.rectW, tx.rectH);
+        const overlayPxPerUvX = tx.fillScale * tx.srcW * (tx.rectW / tx.outW);
+        const overlayPxPerUvY = tx.fillScale * tx.srcH * (tx.rectH / tx.outH);
+        stampRetouchBrushSegment(allocated, stroke, uv, uv, overlayPxPerUvX, overlayPxPerUvY, rPx);
+
+        const nextEdit: EditState = { ...editStateRef.current, retouch: allocated };
+        editStateRef.current = nextEdit;
+        setEditState(nextEdit);
+        retouchBrushDragRef.current = stroke;
+        retouchBrushCursorRef.current = { x: px, y: py };
+        updateRetouchOverlayLayout();
+        schedulePreviewRender(true);
+        return;
+      }
+
+      // 2) Tap Blemish spot healing inside Retouch
+      if (retouchTapBlemishModeRef.current) {
+        e.stopPropagation();
+        const curSpots = editStateRef.current.spots || [];
+        if (curSpots.length >= spotUtils.MAX_SPOTS) {
+          showToast(`Maximum ${spotUtils.MAX_SPOTS} spots reached`, 1800);
+          return;
+        }
+        const radius = spotUtils.spotSizeToRadius(22);
+        const { previewSourceCanvas } = getOffscreenCanvases();
+        const pCtx = previewSourceCanvas.getContext('2d', { willReadFrequently: true });
+        const sampleBuf =
+          pCtx && previewSourceCanvas.width > 0 && previewSourceCanvas.height > 0
+            ? pCtx.getImageData(0, 0, previewSourceCanvas.width, previewSourceCanvas.height)
+            : null;
+        const donor = findBestSpotSourceUv(
+          sampleBuf,
+          getSourceWidth(img),
+          getSourceHeight(img),
+          uv.u,
+          uv.v,
+          radius,
+          curSpots
+        );
+        const newSpot = spotUtils.createDefaultSpot(uv.u, uv.v, {
+          mode: 'heal',
+          size: 22,
+          opacity: 100,
+          sourceX: donor.sourceX,
+          sourceY: donor.sourceY,
+        });
+        const nextSpots = [...curSpots, newSpot];
+        selectedSpotIndexRef.current = nextSpots.length - 1;
+        setSelectedSpotIndex(nextSpots.length - 1);
+        const nextEdit: EditState = {
+          ...editStateRef.current,
+          spots: nextSpots,
+          retouch: { ...rt, enabled: true },
+        };
+        editStateRef.current = nextEdit;
+        setEditState(nextEdit);
+        renderPreviewNow(false);
+        return;
+      }
+
+      // 3) Tap directly on another face box on photo to pick that face
+      if (retouchFacesRef.current.length > 1) {
+        const hit = retouchFacesRef.current.find(
+          (f) =>
+            uv.u >= f.box.x &&
+            uv.u <= f.box.x + f.box.width &&
+            uv.v >= f.box.y &&
+            uv.v <= f.box.y + f.box.height
+        );
+        if (hit && hit.index !== rt.selectedFaceIndex) {
+          e.stopPropagation();
+          const nextEdit: EditState = {
+            ...editStateRef.current,
+            retouch: { ...rt, selectedFaceIndex: hit.index },
+          };
+          editStateRef.current = nextEdit;
+          setEditState(nextEdit);
+          updateRetouchOverlayLayout();
+          showToast(`Selected Face ${hit.index + 1}`, 1100);
+        }
+      }
+    },
+    [
+      getDisplayedCanvasRect,
+      getOffscreenCanvases,
+      renderPreviewNow,
+      schedulePreviewRender,
+      showToast,
+      updateRetouchOverlayLayout,
+    ]
+  );
+
+  const onRetouchPointerMove = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      const img = originalImageRef.current;
+      const canvas = retouchOverlayRef.current;
+      if (!img || !canvas || activeOverlayToolRef.current !== 'retouch') return;
+      const rect = canvas.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      const rt = editStateRef.current.retouch;
+
+      if (rt.manualMode) {
+        retouchBrushCursorRef.current = { x: px, y: py };
+        const stroke = retouchBrushDragRef.current;
+        if (stroke) {
+          const dispRect = getDisplayedCanvasRect();
+          const tx = buildMaskTransformContext(
+            getSourceWidth(img),
+            getSourceHeight(img),
+            dispRect,
+            editStateRef.current,
+            true
+          );
+          if (tx) {
+            const uv = overlayPxToSourceUv(px, py, tx);
+            const updatedRt: RetouchState = {
+              ...rt,
+              manualBrushData: rt.manualBrushData,
+            };
+            const rPx = getRetouchBrushOverlayRadiusPx(updatedRt.manualBrushSize, tx.rectW, tx.rectH);
+            const overlayPxPerUvX = tx.fillScale * tx.srcW * (tx.rectW / tx.outW);
+            const overlayPxPerUvY = tx.fillScale * tx.srcH * (tx.rectH / tx.outH);
+            stampRetouchBrushSegment(
+              updatedRt,
+              stroke,
+              stroke.lastUv,
+              uv,
+              overlayPxPerUvX,
+              overlayPxPerUvY,
+              rPx
+            );
+            stroke.lastUv = uv;
+            const nextEdit: EditState = { ...editStateRef.current, retouch: updatedRt };
+            editStateRef.current = nextEdit;
+            setEditState(nextEdit);
+            schedulePreviewRender(true);
+          }
+        }
+        updateRetouchOverlayLayout();
+      }
+    },
+    [getDisplayedCanvasRect, schedulePreviewRender, updateRetouchOverlayLayout]
+  );
+
+  const onRetouchPointerUp = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      if (!retouchBrushDragRef.current) return;
+      retouchBrushDragRef.current = null;
       renderPreviewNow(false);
     },
     [renderPreviewNow]
@@ -4479,6 +6641,23 @@ export const App: React.FC = () => {
       );
       if (!tx) return;
 
+      const uv = overlayPxToSourceUv(px, py, tx);
+
+      if (aiTapModeActiveRef.current) {
+        e.stopPropagation();
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+        maskDragRef.current = {
+          kind: 'ai_tap_pending',
+          startPx: { x: px, y: py },
+          uv,
+        };
+        return;
+      }
+
       const masks = editStateRef.current.masks;
       const activeMask = masks.find((m) => m.id === selectedMaskIdRef.current) || masks[0];
       if (!activeMask) return;
@@ -4490,10 +6669,8 @@ export const App: React.FC = () => {
         // ignore
       }
 
-      const uv = overlayPxToSourceUv(px, py, tx);
-
-      if (activeMask.type === 'brush') {
-        const bm = activeMask as BrushMask;
+      if (activeMask.type === 'brush' || isAiMaskType(activeMask.type)) {
+        const bm = activeMask as BrushMask | AiMask;
         brushCursorRef.current = { x: px, y: py };
         const stroke: BrushStrokeState = {
           baseData: new Uint8Array(bm.maskData),
@@ -4570,7 +6747,7 @@ export const App: React.FC = () => {
 
       // Check selecting another mask dot
       for (const m of masks) {
-        if (m.id === activeMask.id || m.type === 'brush') continue;
+        if (m.id === activeMask.id || (m.type !== 'radial' && m.type !== 'linear')) continue;
         const p =
           m.type === 'radial'
             ? sourceUvToOverlayPx(m.cx, m.cy, tx)
@@ -4604,19 +6781,21 @@ export const App: React.FC = () => {
       );
       if (!tx) return;
 
-      brushCursorRef.current = { x: px, y: py };
+      brushCursorRef.current = aiTapModeActiveRef.current ? null : { x: px, y: py };
       const drag = maskDragRef.current;
       if (!drag) {
         updateMaskOverlayLayout();
         return;
       }
+      if (drag.kind === 'ai_tap_pending') return;
       const uv = overlayPxToSourceUv(px, py, tx);
 
       if (drag.kind === 'brush') {
         const bm = editStateRef.current.masks.find((m) => m.id === selectedMaskIdRef.current) as
           | BrushMask
+          | AiMask
           | undefined;
-        if (bm && bm.type === 'brush') {
+        if (bm && (bm.type === 'brush' || isAiMaskType(bm.type))) {
           stampBrushSegment(bm, drag.stroke, tx, drag.stroke.lastUv, uv);
           drag.stroke.lastUv = uv;
           schedulePreviewRender(true);
@@ -4673,16 +6852,37 @@ export const App: React.FC = () => {
 
   const onMaskPointerUp = useCallback(
     (e: React.PointerEvent<HTMLCanvasElement>) => {
-      if (!maskDragRef.current) return;
+      const drag = maskDragRef.current;
+      if (!drag) return;
       maskDragRef.current = null;
       try {
         e.currentTarget.releasePointerCapture(e.pointerId);
       } catch {
         // ignore
       }
+      if (drag.kind === 'ai_tap_pending') {
+        const canvas = maskOverlayRef.current;
+        if (canvas) {
+          const rect = canvas.getBoundingClientRect();
+          const px = e.clientX - rect.left;
+          const py = e.clientY - rect.top;
+          if (Math.hypot(px - drag.startPx.x, py - drag.startPx.y) <= 14) {
+            void runAiSegmentation('ai_tap', {
+              tapPoint: { x: drag.uv.u, y: drag.uv.v },
+              replaceMaskId: aiTapTargetMaskIdRef.current,
+            });
+          }
+        }
+        return;
+      }
+      if (drag.kind === 'brush' && drag.stroke.painted) {
+        const next: EditState = { ...editStateRef.current, masks: [...editStateRef.current.masks] };
+        editStateRef.current = next;
+        setEditState(next);
+      }
       renderPreviewNow(false);
     },
-    [renderPreviewNow]
+    [renderPreviewNow, runAiSegmentation]
   );
 
   // ---- Spot removal handlers ----
@@ -5307,6 +7507,449 @@ export const App: React.FC = () => {
     [openTextEditorForLayer]
   );
 
+  // ---- Perspective Fix & Guided Upright handlers (committed as 1 Undo step via Geometry Apply) ----
+  const handleRunAutoUpright = useCallback(
+    (mode: PerspectiveUprightMode) => {
+      const { previewSourceCanvas } = getOffscreenCanvases();
+      const curPersp = editStateRef.current.perspective || createDefaultPerspective();
+
+      if (mode === 'off') {
+        guidedUprightActiveRef.current = false;
+        setGuidedUprightActive(false);
+        guidedActiveLineIndexRef.current = -1;
+        setGuidedActiveLineIndex(-1);
+        const resetPersp = {
+          ...createDefaultPerspective(),
+          constrainCrop: curPersp.constrainCrop,
+          uprightMode: 'off' as PerspectiveUprightMode,
+        };
+        const next: EditState = { ...editStateRef.current, perspective: resetPersp };
+        editStateRef.current = next;
+        setEditState(next);
+        renderPreviewNow(false);
+        showToast('Perspective reset', 1400);
+        return;
+      }
+
+      if (!previewSourceCanvas || !previewSourceCanvas.width || !previewSourceCanvas.height) return;
+      const requestedAnalysisMode: 'auto' | 'level' | 'vertical' | 'full' =
+        mode === 'level' || mode === 'vertical' || mode === 'full' ? mode : 'auto';
+      const analysis = analyzeAutoUprightFromCanvas(
+        previewSourceCanvas,
+        editStateRef.current.rotation,
+        requestedAnalysisMode
+      );
+
+      const nextVertical = analysis.vertical;
+      const nextHorizontal = analysis.horizontal;
+      const nextRotate = analysis.rotate;
+      let resolvedToast = 'Auto Upright applied';
+
+      if (mode === 'level') {
+        resolvedToast =
+          Math.abs(nextRotate) >= 0.2 ? 'Horizon leveled' : 'Horizon already level';
+      } else if (mode === 'vertical') {
+        resolvedToast =
+          Math.abs(nextVertical) >= 1 ? 'Vertical lines aligned' : 'No converging verticals found';
+      } else if (mode === 'full') {
+        resolvedToast = 'Full upright correction applied';
+      } else {
+        if (Math.abs(nextVertical) < 1 && Math.abs(nextHorizontal) < 1 && Math.abs(nextRotate) < 0.2) {
+          resolvedToast = 'Photo lines already balanced';
+        } else if (Math.abs(nextVertical) < 1 && Math.abs(nextHorizontal) < 1) {
+          resolvedToast = 'Auto Upright leveled horizon';
+        } else if (Math.abs(nextHorizontal) < 1) {
+          resolvedToast = 'Auto Upright fixed verticals';
+        } else {
+          resolvedToast = 'Auto Upright applied';
+        }
+      }
+
+      guidedUprightActiveRef.current = false;
+      setGuidedUprightActive(false);
+
+      const nextPersp = sanitizePerspective({
+        ...curPersp,
+        uprightMode: mode,
+        vertical: nextVertical,
+        horizontal: nextHorizontal,
+        rotate: nextRotate,
+      });
+      const next: EditState = { ...editStateRef.current, perspective: nextPersp };
+      editStateRef.current = next;
+      setEditState(next);
+      renderPreviewNow(false);
+      showToast(resolvedToast, 1600);
+    },
+    [getOffscreenCanvases, renderPreviewNow, showToast]
+  );
+
+  const onPerspectivePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      if (!guidedUprightActiveRef.current) return;
+      const img = originalImageRef.current;
+      const canvas = perspectiveOverlayRef.current;
+      if (!img || !canvas) return;
+
+      const rect = canvas.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      const dispRect = getDisplayedCanvasRect();
+      const tx = buildMaskTransformContext(
+        getSourceWidth(img),
+        getSourceHeight(img),
+        dispRect,
+        editStateRef.current,
+        false
+      );
+      if (!tx) return;
+
+      e.stopPropagation();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+
+      const curPersp = editStateRef.current.perspective || createDefaultPerspective();
+      const lines = curPersp.guidedLines || [];
+
+      // 1. Check endpoint handle hits first
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        const g = lines[i];
+        const p1 = orientedUvToOverlayPx(g.x1, g.y1, tx);
+        const p2 = orientedUvToOverlayPx(g.x2, g.y2, tx);
+        if (Math.hypot(px - p1.x, py - p1.y) <= GUIDE_HANDLE_HIT_RADIUS) {
+          guidedActiveLineIndexRef.current = i;
+          setGuidedActiveLineIndex(i);
+          perspectiveDragRef.current = { kind: 'p1', index: i };
+          updatePerspectiveOverlayLayout();
+          return;
+        }
+        if (Math.hypot(px - p2.x, py - p2.y) <= GUIDE_HANDLE_HIT_RADIUS) {
+          guidedActiveLineIndexRef.current = i;
+          setGuidedActiveLineIndex(i);
+          perspectiveDragRef.current = { kind: 'p2', index: i };
+          updatePerspectiveOverlayLayout();
+          return;
+        }
+      }
+
+      const uv = overlayPxToOrientedUv(px, py, tx);
+
+      // 2. Check dragging an existing line segment body
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        const g = lines[i];
+        const p1 = orientedUvToOverlayPx(g.x1, g.y1, tx);
+        const p2 = orientedUvToOverlayPx(g.x2, g.y2, tx);
+        if (distPointToSegment(px, py, p1.x, p1.y, p2.x, p2.y) <= 16) {
+          guidedActiveLineIndexRef.current = i;
+          setGuidedActiveLineIndex(i);
+          perspectiveDragRef.current = {
+            kind: 'move',
+            index: i,
+            startUx: uv.ou,
+            startUy: uv.ov,
+            origX1: g.x1,
+            origY1: g.y1,
+            origX2: g.x2,
+            origY2: g.y2,
+          };
+          updatePerspectiveOverlayLayout();
+          return;
+        }
+      }
+
+      // 3. Otherwise draw a new guide line (up to 4)
+      if (lines.length >= 4) {
+        showToast('Maximum 4 guide lines reached — drag endpoints or tap Clear', 1900);
+        return;
+      }
+
+      const newGuide: PerspectiveGuideLine = {
+        id: generateId('guide'),
+        x1: uv.ou,
+        y1: uv.ov,
+        x2: uv.ou,
+        y2: uv.ov,
+      };
+      const nextLines = [...lines, newGuide];
+      const nextIndex = nextLines.length - 1;
+      guidedActiveLineIndexRef.current = nextIndex;
+      setGuidedActiveLineIndex(nextIndex);
+      perspectiveDragRef.current = {
+        kind: 'new',
+        guideId: newGuide.id,
+        startUx: uv.ou,
+        startUy: uv.ov,
+      };
+      const nextPersp: PerspectiveState = {
+        ...curPersp,
+        guidedLines: nextLines,
+      };
+      const next: EditState = { ...editStateRef.current, perspective: nextPersp };
+      editStateRef.current = next;
+      setEditState(next);
+      updatePerspectiveOverlayLayout();
+    },
+    [getDisplayedCanvasRect, showToast, updatePerspectiveOverlayLayout]
+  );
+
+  const onPerspectivePointerMove = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      const drag = perspectiveDragRef.current;
+      if (!drag) return;
+      const img = originalImageRef.current;
+      const canvas = perspectiveOverlayRef.current;
+      if (!img || !canvas) return;
+
+      const rect = canvas.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      const dispRect = getDisplayedCanvasRect();
+      const tx = buildMaskTransformContext(
+        getSourceWidth(img),
+        getSourceHeight(img),
+        dispRect,
+        editStateRef.current,
+        false
+      );
+      if (!tx) return;
+
+      const uv = overlayPxToOrientedUv(px, py, tx);
+      const curPersp = editStateRef.current.perspective || createDefaultPerspective();
+      const lines = [...(curPersp.guidedLines || [])];
+
+      if (drag.kind === 'new') {
+        const idx = lines.findIndex((g) => g.id === drag.guideId);
+        if (idx >= 0) {
+          lines[idx] = { ...lines[idx], x2: uv.ou, y2: uv.ov };
+        }
+      } else if (drag.kind === 'p1' && lines[drag.index]) {
+        lines[drag.index] = { ...lines[drag.index], x1: uv.ou, y1: uv.ov };
+      } else if (drag.kind === 'p2' && lines[drag.index]) {
+        lines[drag.index] = { ...lines[drag.index], x2: uv.ou, y2: uv.ov };
+      } else if (drag.kind === 'move' && lines[drag.index]) {
+        const dux = uv.ou - drag.startUx;
+        const duy = uv.ov - drag.startUy;
+        lines[drag.index] = {
+          ...lines[drag.index],
+          x1: Math.max(0, Math.min(1, drag.origX1 + dux)),
+          y1: Math.max(0, Math.min(1, drag.origY1 + duy)),
+          x2: Math.max(0, Math.min(1, drag.origX2 + dux)),
+          y2: Math.max(0, Math.min(1, drag.origY2 + duy)),
+        };
+      }
+
+      const oriented = getOrientedDimensions(
+        getSourceWidth(img),
+        getSourceHeight(img),
+        editStateRef.current.rotation
+      );
+      const updatedBase: PerspectiveState = {
+        ...curPersp,
+        guidedLines: lines,
+      };
+      let nextPersp: PerspectiveState = updatedBase;
+      if (lines.length >= 2) {
+        const solved = solvePerspectiveFromGuideLines(oriented.width, oriented.height, lines);
+        nextPersp = sanitizePerspective({
+          ...updatedBase,
+          uprightMode: 'guided',
+          vertical: solved.vertical,
+          horizontal: solved.horizontal,
+          rotate: solved.rotate,
+        });
+      }
+
+      const next: EditState = { ...editStateRef.current, perspective: nextPersp };
+      editStateRef.current = next;
+      setEditState(next);
+      if (lines.length >= 2) {
+        schedulePreviewRender(true);
+      } else {
+        updatePerspectiveOverlayLayout();
+      }
+    },
+    [getDisplayedCanvasRect, schedulePreviewRender, updatePerspectiveOverlayLayout]
+  );
+
+  const onPerspectivePointerUp = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      const drag = perspectiveDragRef.current;
+      if (!drag) return;
+      perspectiveDragRef.current = null;
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+
+      const img = originalImageRef.current;
+      const curPersp = editStateRef.current.perspective || createDefaultPerspective();
+      let lines = [...(curPersp.guidedLines || [])];
+
+      if (drag.kind === 'new') {
+        const idx = lines.findIndex((g) => g.id === drag.guideId);
+        if (idx >= 0) {
+          const g = lines[idx];
+          if (Math.hypot(g.x2 - g.x1, g.y2 - g.y1) < 0.025) {
+            lines = lines.filter((_, i) => i !== idx);
+            guidedActiveLineIndexRef.current = lines.length - 1;
+            setGuidedActiveLineIndex(lines.length - 1);
+          }
+        }
+      }
+
+      if (img && lines.length >= 2) {
+        const oriented = getOrientedDimensions(
+          getSourceWidth(img),
+          getSourceHeight(img),
+          editStateRef.current.rotation
+        );
+        const solved = solvePerspectiveFromGuideLines(oriented.width, oriented.height, lines);
+        const nextPersp = sanitizePerspective({
+          ...curPersp,
+          uprightMode: 'guided',
+          guidedLines: lines,
+          vertical: solved.vertical,
+          horizontal: solved.horizontal,
+          rotate: solved.rotate,
+        });
+        const next: EditState = { ...editStateRef.current, perspective: nextPersp };
+        editStateRef.current = next;
+        setEditState(next);
+        renderPreviewNow(false);
+      } else {
+        const nextPersp: PerspectiveState = { ...curPersp, guidedLines: lines };
+        const next: EditState = { ...editStateRef.current, perspective: nextPersp };
+        editStateRef.current = next;
+        setEditState(next);
+        updatePerspectiveOverlayLayout();
+      }
+    },
+    [renderPreviewNow, updatePerspectiveOverlayLayout]
+  );
+
+  // ---- Quick Actions & Top Bar Auto Enhance (1 Undo step each) ----
+  const getQuickSampleBuffer = useCallback(() => {
+    const { wbSampleCanvas } = getOffscreenCanvases();
+    if (!wbSampleCanvas.width || !wbSampleCanvas.height) return null;
+    try {
+      const ctx = wbSampleCanvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return null;
+      const imgData = ctx.getImageData(0, 0, wbSampleCanvas.width, wbSampleCanvas.height);
+      return {
+        width: wbSampleCanvas.width,
+        height: wbSampleCanvas.height,
+        data: imgData.data,
+      };
+    } catch {
+      return null;
+    }
+  }, [getOffscreenCanvases]);
+
+  const handleApplyQuickAction = useCallback(
+    (actionId: QuickActionId) => {
+      if (!originalImageRef.current) return;
+      commitAllDirtyPendingTools({ silent: true, clearOverlay: false });
+
+      const baseState =
+        activeQuickActionIdRef.current && quickBaseStateRef.current
+          ? quickBaseStateRef.current
+          : cloneEditState(editStateRef.current);
+      const sample = actionId === 'auto_enhance' ? getQuickSampleBuffer() : null;
+      const targetState = computeQuickActionTargetState(baseState, actionId, sample);
+
+      quickBaseStateRef.current = baseState;
+      quickTargetStateRef.current = targetState;
+      activeQuickActionIdRef.current = actionId;
+      setActiveQuickActionId(actionId);
+
+      const next = blendQuickActionState(
+        baseState,
+        targetState,
+        quickIntensityRef.current,
+        actionId
+      );
+      editStateRef.current = next;
+      setEditState(next);
+      syncPendingBaselinesFromState(next);
+      renderPreviewNow(false);
+
+      const def = getQuickActionDef(actionId);
+      isQuickCommitRef.current = true;
+      commitHistoryStep(`Quick: ${def.name}`, next);
+      showToast(`${def.name} applied`, 1500);
+    },
+    [
+      commitAllDirtyPendingTools,
+      commitHistoryStep,
+      getQuickSampleBuffer,
+      renderPreviewNow,
+      showToast,
+      syncPendingBaselinesFromState,
+    ]
+  );
+
+  const handleQuickIntensityInput = useCallback(
+    (val: number) => {
+      const clamped = Math.max(0, Math.min(100, Math.round(val)));
+      quickIntensityRef.current = clamped;
+      setQuickIntensity(clamped);
+
+      const actionId = activeQuickActionIdRef.current;
+      const baseState = quickBaseStateRef.current;
+      const targetState = quickTargetStateRef.current;
+      if (!actionId || !baseState || !targetState) return;
+
+      const next = blendQuickActionState(baseState, targetState, clamped, actionId);
+      editStateRef.current = next;
+      setEditState(next);
+      syncPendingBaselinesFromState(next);
+      schedulePreviewRender(true);
+    },
+    [schedulePreviewRender, syncPendingBaselinesFromState]
+  );
+
+  const handleQuickIntensityCommit = useCallback(() => {
+    const actionId = activeQuickActionIdRef.current;
+    if (!actionId) return;
+    renderPreviewNow(false);
+    const def = getQuickActionDef(actionId);
+    isQuickCommitRef.current = true;
+    commitHistoryStep(
+      `Quick: ${def.name} (${quickIntensityRef.current}%)`,
+      editStateRef.current
+    );
+  }, [commitHistoryStep, renderPreviewNow]);
+
+  const handleQuickRevert = useCallback(() => {
+    if (!originalImageRef.current || !quickBaseStateRef.current) return;
+    commitAllDirtyPendingTools({ silent: true, clearOverlay: false });
+    const next = cloneEditState(quickBaseStateRef.current);
+
+    activeQuickActionIdRef.current = null;
+    setActiveQuickActionId(null);
+    quickIntensityRef.current = DEFAULT_QUICK_INTENSITY;
+    setQuickIntensity(DEFAULT_QUICK_INTENSITY);
+    quickBaseStateRef.current = null;
+    quickTargetStateRef.current = null;
+
+    editStateRef.current = next;
+    setEditState(next);
+    syncPendingBaselinesFromState(next);
+    renderPreviewNow(false);
+    commitHistoryStep('Revert Quick Action', next);
+    showToast('Quick action reverted', 1500);
+  }, [
+    commitAllDirtyPendingTools,
+    commitHistoryStep,
+    renderPreviewNow,
+    showToast,
+    syncPendingBaselinesFromState,
+  ]);
+
   // ---- Crop pointer drag handling ----
   const onCropPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
@@ -5556,14 +8199,13 @@ export const App: React.FC = () => {
         }
       }
 
-      // On phones, a clean single tap on the photo toggles showing/hiding the editing panel
+      // Clean single tap in Focus Mode exits Focus Mode; on phones normal view it toggles panel visibility
       const tap = stageTapDownRef.current;
       if (
         tap &&
         tap.pointerId === e.pointerId &&
         tap.eligible &&
-        viewportTierRef.current === 'phone' &&
-        !isMaximizedRef.current &&
+        (isMaximizedRef.current || viewportTierRef.current === 'phone') &&
         Date.now() - tap.time < 280 &&
         Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 8
       ) {
@@ -5571,9 +8213,14 @@ export const App: React.FC = () => {
         if (stageTapTimerRef.current !== null) {
           window.clearTimeout(stageTapTimerRef.current);
         }
+        const wasMaximized = isMaximizedRef.current;
         stageTapTimerRef.current = window.setTimeout(() => {
           stageTapTimerRef.current = null;
-          setPhonePanelHidden((prev) => !prev);
+          if (wasMaximized) {
+            setIsMaximized(false);
+          } else {
+            setPhonePanelHidden((prev) => !prev);
+          }
         }, 230);
       } else if (tap && tap.pointerId === e.pointerId) {
         stageTapDownRef.current = null;
@@ -5620,6 +8267,9 @@ export const App: React.FC = () => {
     setEditorMenuOpen(false);
     renderPreviewNow(false);
     commitHistoryStep('Paste edits', next);
+    if (isRetouchActive(next.retouch) && !next.retouch.manualMode) {
+      void triggerRetouchFaceDetect(false);
+    }
     showToast('Edits pasted', 1600);
   }, [
     commitAllDirtyPendingTools,
@@ -5628,6 +8278,7 @@ export const App: React.FC = () => {
     renderPreviewNow,
     showToast,
     syncPendingBaselinesFromState,
+    triggerRetouchFaceDetect,
   ]);
 
   // ---- Reset All Adjustments ----
@@ -5639,14 +8290,38 @@ export const App: React.FC = () => {
     setEditState(next);
     selectedMaskIdRef.current = null;
     setSelectedMaskId(null);
+    aiTapModeActiveRef.current = false;
+    setAiTapModeActive(false);
+    aiTapTargetMaskIdRef.current = null;
+    setAiMaskError(null);
+    setAiMaskWarning(null);
     selectedSpotIndexRef.current = -1;
     setSelectedSpotIndex(-1);
     selectedTextIdRef.current = null;
     setSelectedTextId(null);
     showTextRef.current = true;
     setShowText(true);
+    lensBlurDragRef.current = null;
+    lensBlurPointersRef.current.clear();
+    lensBlurBrushCursorRef.current = null;
+    retouchBrushDragRef.current = null;
+    retouchBrushCursorRef.current = null;
+    retouchTapBlemishModeRef.current = false;
+    setRetouchTapBlemishMode(false);
+    retouchHoldingBeforeRef.current = false;
+    setRetouchHoldingBefore(false);
     activeOverlayToolRef.current = null;
     setActiveOverlayTool(null);
+    guidedUprightActiveRef.current = false;
+    setGuidedUprightActive(false);
+    guidedActiveLineIndexRef.current = -1;
+    setGuidedActiveLineIndex(-1);
+    activeQuickActionIdRef.current = null;
+    setActiveQuickActionId(null);
+    quickIntensityRef.current = DEFAULT_QUICK_INTENSITY;
+    setQuickIntensity(DEFAULT_QUICK_INTENSITY);
+    quickBaseStateRef.current = null;
+    quickTargetStateRef.current = null;
     syncPendingBaselinesFromState(next);
     renderPreviewNow(false);
     commitHistoryStep('Reset all edits', next);
@@ -5684,7 +8359,14 @@ export const App: React.FC = () => {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (activeView !== 'editor' || isAnyModalOpen || isTextEntryFocused(e.target)) return;
+      if (shortcutsOpen && e.key === 'Escape') {
+        e.preventDefault();
+        setShortcutsOpen(false);
+        return;
+      }
+      if (activeView !== 'editor' || isAnyModalOpen || shortcutsOpen || isTextEntryFocused(e.target)) {
+        return;
+      }
       const mod = e.ctrlKey || e.metaKey;
       const keyLower = e.key.toLowerCase();
 
@@ -5701,7 +8383,27 @@ export const App: React.FC = () => {
         return;
       }
 
+      if (mod && !e.altKey && !e.shiftKey && keyLower === 'e') {
+        e.preventDefault();
+        if (activePhotoMetaRef.current && handleExportSinglePhotoRef.current) {
+          void handleExportSinglePhotoRef.current();
+        }
+        return;
+      }
+
       if (mod || e.altKey) return;
+
+      if (e.key === '?' || (e.shiftKey && e.key === '/')) {
+        e.preventDefault();
+        setShortcutsOpen((o) => !o);
+        return;
+      }
+
+      if (e.shiftKey && (e.key === ')' || e.key === '0')) {
+        e.preventDefault();
+        void handleSetActivePhotoRating(0, { directSet: true });
+        return;
+      }
 
       if (e.key === '\\') {
         e.preventDefault();
@@ -5713,7 +8415,7 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (e.key === 'Tab' && !e.shiftKey) {
+      if ((e.key === 'Tab' || keyLower === 'f') && !e.shiftKey) {
         e.preventDefault();
         handleToggleMaximize();
         return;
@@ -5776,7 +8478,13 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (!e.shiftKey && e.key >= '0' && e.key <= '5') {
+      if (!e.shiftKey && e.key === '0') {
+        e.preventDefault();
+        resetZoomToFit();
+        return;
+      }
+
+      if (!e.shiftKey && e.key >= '1' && e.key <= '5') {
         e.preventDefault();
         void handleSetActivePhotoRating(Number(e.key), { directSet: true });
       }
@@ -5826,14 +8534,17 @@ export const App: React.FC = () => {
     psdWarning.open,
     rawWarning.open,
     renderPreviewNow,
+    resetZoomToFit,
     savePresetOpen,
     settingsOpen,
+    shortcutsOpen,
     snapshotNameModal.open,
     textEditModal.open,
   ]);
 
   // ---- Single Photo Export ----
   const handleExportSinglePhoto = useCallback(async () => {
+    setEditorMenuOpen(false);
     const meta = activePhotoMetaRef.current;
     const img = originalImageRef.current;
     const { previewSourceCanvas } = getOffscreenCanvases();
@@ -5984,8 +8695,17 @@ export const App: React.FC = () => {
             const outCtx = outC.getContext('2d');
             if (baseCtx && outCtx) {
               drawResampledStepwise(img, 0, 0, sw, sh, tw, th, baseC, baseCtx);
-              const adj = engine.process(baseC, tw, th, nextState, {
+              const adjColor = engine.process(baseC, tw, th, nextState, {
                 detailRadiusScale: Math.max(0.08, Math.max(tw, th) / Math.max(1, previewRef)),
+              });
+              const adjRetouch = processRetouchIfEnabled(adjColor, tw, th, nextState.retouch, {
+                cacheKey: fullRecord.id,
+                detailRadiusScale: Math.max(0.08, Math.max(tw, th) / Math.max(1, previewRef)),
+                fastPreview: false,
+              });
+              const adj = processLensBlurIfEnabled(adjRetouch, tw, th, nextState.lensBlur, {
+                detailRadiusScale: Math.max(0.08, Math.max(tw, th) / Math.max(1, previewRef)),
+                fastPreview: false,
               });
               renderTransformedFrame(adj, tw, th, outC, outCtx, true, nextState);
               if (Array.isArray(nextState.textLayers) && nextState.textLayers.length > 0) {
@@ -6532,12 +9252,23 @@ export const App: React.FC = () => {
               const full = await storageDb.getPhoto(match.id);
               if (!full) continue;
               const nextSnaps = mergeRestoredSnapshots(full.snapshots, entrySnaps);
+              const restoredTags = normalizePhotoTags(entry.tags);
+              const nextTags =
+                restoredTags.length > 0
+                  ? mergeAutoAndCustomTags(full.tags, restoredTags)
+                  : full.tags || [];
+              const nextTagsScannedAt =
+                typeof entry.tagsScannedAt === 'number' && entry.tagsScannedAt > 0
+                  ? entry.tagsScannedAt
+                  : full.tagsScannedAt || 0;
               await storageDb.savePhoto({
                 ...full,
                 rating: normalizePhotoRating(entry.rating ?? full.rating),
                 flag: normalizePhotoFlag(entry.flag ?? full.flag),
                 albumIds: Array.from(new Set([...(full.albumIds || []), ...mappedAlbumIds])),
                 snapshots: nextSnaps,
+                tags: nextTags,
+                tagsScannedAt: nextTagsScannedAt,
                 editState: restoredState,
                 hasEdits: doesEditStateHaveEdits(restoredState),
                 updatedAt: Date.now(),
@@ -6592,6 +9323,34 @@ export const App: React.FC = () => {
     () => allPhotos.reduce((acc, p) => (p.cloudOnly ? acc + 1 : acc), 0),
     [allPhotos]
   );
+  const topLibraryTags = useMemo(() => collectTopLibraryTags(allPhotos, 14), [allPhotos]);
+  const unscannedTagCount = useMemo(
+    () =>
+      allPhotos.reduce(
+        (acc, p) => (!p.cloudOnly && (!p.tagsScannedAt || p.tagsScannedAt <= 0) ? acc + 1 : acc),
+        0
+      ),
+    [allPhotos]
+  );
+  const activePhotoInfoRecord = useMemo(() => {
+    if (!photoInfoState.photoId) return null;
+    return (
+      allPhotos.find((p) => p.id === photoInfoState.photoId) ||
+      (activePhotoMeta?.id === photoInfoState.photoId ? activePhotoMeta : null)
+    );
+  }, [activePhotoMeta, allPhotos, photoInfoState.photoId]);
+  const suggestedPresets = useMemo(() => {
+    if (!hasPhoto) return [];
+    const sourceCanvas =
+      adaptiveRefreshTick > 0 &&
+      editorCanvasRef.current &&
+      editorCanvasRef.current.width > 1 &&
+      editorCanvasRef.current.height > 1
+        ? editorCanvasRef.current
+        : presetThumbCanvasRef.current;
+    const analysis = analyzePhotoForAdaptivePresets(sourceCanvas, activePhotoMeta?.tags);
+    return rankAdaptivePresets(BUILTIN_PRESETS, analysis, 6);
+  }, [hasPhoto, presetThumbVersion, activePhotoMeta?.tags, adaptiveRefreshTick]);
 
   return (
     <>
@@ -6698,6 +9457,16 @@ export const App: React.FC = () => {
             void openPhotoInEditor(photo);
           }
         }}
+        onShowPhotoInfo={handleOpenPhotoInfo}
+        topTags={topLibraryTags}
+        unscannedTagCount={unscannedTagCount}
+        scanState={libraryScanState}
+        tagModelProgress={tagModelProgress}
+        tagModelError={tagModelError}
+        onScanLibrary={() => void handleStartLibraryScan()}
+        onPauseResumeScan={handlePauseResumeLibraryScan}
+        onCancelScan={handleCancelLibraryScan}
+        onDismissTagError={() => setTagModelError(null)}
         onDeletePhoto={(photo) => {
           setConfirmModal({
             open: true,
@@ -6918,13 +9687,36 @@ export const App: React.FC = () => {
             selectedMaskId={selectedMaskId}
             showMaskOverlay={showMaskOverlay}
             brushEraseMode={brushEraseMode}
+            aiProgress={aiMaskProgress}
+            aiError={aiMaskError}
+            aiWarning={aiMaskWarning}
+            aiTapModeActive={aiTapModeActive}
+            onDismissAiBanner={() => {
+              setAiMaskError(null);
+              setAiMaskWarning(null);
+            }}
             onAddMask={handleAddMask}
+            onCreateAiMask={handleCreateAiMask}
+            onToggleAiTapMode={handleToggleAiTapMode}
+            onSelectAiPerson={handleSelectAiPerson}
             onSelectMask={(id) => {
               selectedMaskIdRef.current = id;
               setSelectedMaskId(id);
+              const nextMask = editStateRef.current.masks.find((m) => m.id === id);
+              if (!nextMask || nextMask.type !== 'ai_tap') {
+                aiTapModeActiveRef.current = false;
+                setAiTapModeActive(false);
+              }
               updateMaskOverlayLayout();
+              if (showMaskOverlayRef.current) {
+                renderPreviewNow(false);
+              }
             }}
+            onToggleMaskVisible={handleToggleMaskVisible}
+            onRenameMask={handleRenameMask}
+            onDuplicateMask={handleDuplicateMask}
             onDeleteMask={handleDeleteMask}
+            onCombineMasks={handleCombineMasks}
             onToggleShowMask={() => {
               const next = !showMaskOverlayRef.current;
               showMaskOverlayRef.current = next;
@@ -6937,8 +9729,8 @@ export const App: React.FC = () => {
                 true
               )
             }
-            onToggleBrushErase={() => {
-              const next = !brushEraseModeRef.current;
+            onToggleBrushErase={(explicit) => {
+              const next = explicit !== undefined ? explicit : !brushEraseModeRef.current;
               brushEraseModeRef.current = next;
               setBrushEraseMode(next);
               updateMaskOverlayLayout();
@@ -6953,6 +9745,102 @@ export const App: React.FC = () => {
               const def = prop === 'brushSize' ? 35 : prop === 'feather' ? 50 : 80;
               updateSelectedMask((m) => (m.type === 'brush' ? { ...m, [prop]: def } : m), true);
             }}
+            onAiRefineInput={(prop, value) => {
+              if (prop === 'brushSize') {
+                updateSelectedMask(
+                  (m) => (isAiMask(m) ? { ...m, brushSize: value } : m),
+                  false
+                );
+                updateMaskOverlayLayout();
+              } else {
+                updateSelectedMask((m) => {
+                  if (!isAiMask(m)) return m;
+                  const nextFeather = prop === 'feather' ? value : m.feather;
+                  const nextSmooth = prop === 'smoothEdges' ? value : m.smoothEdges;
+                  const effectiveBase =
+                    m.type === 'ai_people' && m.personLabels && (m.personIndex ?? 0) > 0
+                      ? extractPersonBaseData(m.baseData, m.personLabels, m.personIndex ?? 0)
+                      : m.baseData;
+                  const nextData = applyAiMaskRefinement(
+                    effectiveBase,
+                    m.maskWidth,
+                    m.maskHeight,
+                    nextFeather,
+                    nextSmooth,
+                    m.invert
+                  );
+                  return {
+                    ...m,
+                    feather: nextFeather,
+                    smoothEdges: nextSmooth,
+                    maskData: nextData,
+                    maskVersion: ((m as AiMask & { maskVersion?: number }).maskVersion || 1) + 1,
+                  };
+                }, false);
+              }
+            }}
+            onAiRefineCommit={() => {
+              renderPreviewNow(false);
+            }}
+            onAiRefineReset={(prop) => {
+              const def = prop === 'brushSize' ? 32 : prop === 'feather' ? 10 : 12;
+              if (prop === 'brushSize') {
+                updateSelectedMask(
+                  (m) => (isAiMask(m) ? { ...m, brushSize: def } : m),
+                  true
+                );
+                updateMaskOverlayLayout();
+              } else {
+                updateSelectedMask((m) => {
+                  if (!isAiMask(m)) return m;
+                  const nextFeather = prop === 'feather' ? def : m.feather;
+                  const nextSmooth = prop === 'smoothEdges' ? def : m.smoothEdges;
+                  const effectiveBase =
+                    m.type === 'ai_people' && m.personLabels && (m.personIndex ?? 0) > 0
+                      ? extractPersonBaseData(m.baseData, m.personLabels, m.personIndex ?? 0)
+                      : m.baseData;
+                  const nextData = applyAiMaskRefinement(
+                    effectiveBase,
+                    m.maskWidth,
+                    m.maskHeight,
+                    nextFeather,
+                    nextSmooth,
+                    m.invert
+                  );
+                  return {
+                    ...m,
+                    feather: nextFeather,
+                    smoothEdges: nextSmooth,
+                    maskData: nextData,
+                    maskVersion: ((m as AiMask & { maskVersion?: number }).maskVersion || 1) + 1,
+                  };
+                }, true);
+              }
+            }}
+            onToggleInvertAiMask={() =>
+              updateSelectedMask((m) => {
+                if (!isAiMask(m)) return m;
+                const nextInvert = !m.invert;
+                const effectiveBase =
+                  m.type === 'ai_people' && m.personLabels && (m.personIndex ?? 0) > 0
+                    ? extractPersonBaseData(m.baseData, m.personLabels, m.personIndex ?? 0)
+                    : m.baseData;
+                const nextData = applyAiMaskRefinement(
+                  effectiveBase,
+                  m.maskWidth,
+                  m.maskHeight,
+                  m.feather,
+                  m.smoothEdges,
+                  nextInvert
+                );
+                return {
+                  ...m,
+                  invert: nextInvert,
+                  maskData: nextData,
+                  maskVersion: ((m as AiMask & { maskVersion?: number }).maskVersion || 1) + 1,
+                };
+              }, true)
+            }
             onMaskPropInput={(prop, value) =>
               updateSelectedMask((m) => ({ ...m, [prop]: value } as MaskItem), false)
             }
@@ -7044,6 +9932,400 @@ export const App: React.FC = () => {
                 setEditState(next);
                 renderPreviewNow(false);
               }
+            }}
+          />
+        );
+
+        const sharedLensBlurNode = (
+          <LensBlurPanel
+            active={showDesktopOrTablet || activeTab === 'lensBlur'}
+            disabled={!hasPhoto}
+            lensBlur={editState.lensBlur}
+            showFocusOverlay={showLensBlurOverlay}
+            brushEraseMode={lensBlurBrushEraseMode}
+            onToggleEnabled={() => {
+              const nextLb: LensBlurState = {
+                ...editStateRef.current.lensBlur,
+                enabled: !editStateRef.current.lensBlur.enabled,
+              };
+              const next: EditState = { ...editStateRef.current, lensBlur: nextLb };
+              editStateRef.current = next;
+              setEditState(next);
+              renderPreviewNow(false);
+            }}
+            onToggleShowOverlay={() => {
+              const nextVal = !showLensBlurOverlayRef.current;
+              showLensBlurOverlayRef.current = nextVal;
+              setShowLensBlurOverlay(nextVal);
+              updateLensBlurOverlayLayout();
+            }}
+            onToggleInvert={() => {
+              const cur = editStateRef.current.lensBlur;
+              const nextLb: LensBlurState = {
+                ...cur,
+                invert: !cur.invert,
+              };
+              const next: EditState = { ...editStateRef.current, lensBlur: nextLb };
+              editStateRef.current = next;
+              setEditState(next);
+              renderPreviewNow(false);
+            }}
+            onReset={() => {
+              const defLb = createDefaultLensBlurState();
+              const next: EditState = { ...editStateRef.current, lensBlur: defLb };
+              editStateRef.current = next;
+              setEditState(next);
+              lensBlurDragRef.current = null;
+              lensBlurPointersRef.current.clear();
+              lensBlurBrushCursorRef.current = null;
+              renderPreviewNow(false);
+              showToast('Lens Blur reset', 1400);
+            }}
+            onSetFocusType={(focusType) => {
+              const cur = editStateRef.current.lensBlur;
+              const nextLb =
+                focusType === 'brush'
+                  ? ensureLensBlurBrushAllocated({ ...cur, focusType })
+                  : { ...cur, focusType };
+              const next: EditState = { ...editStateRef.current, lensBlur: nextLb };
+              editStateRef.current = next;
+              setEditState(next);
+              renderPreviewNow(false);
+            }}
+            onSetStyle={(style) => {
+              const cur = editStateRef.current.lensBlur;
+              const nextLb: LensBlurState = {
+                ...cur,
+                style,
+                enabled: true,
+              };
+              const next: EditState = { ...editStateRef.current, lensBlur: nextLb };
+              editStateRef.current = next;
+              setEditState(next);
+              renderPreviewNow(false);
+            }}
+            onSetBokehShape={(bokehShape) => {
+              const cur = editStateRef.current.lensBlur;
+              const nextLb: LensBlurState = {
+                ...cur,
+                bokehShape,
+                enabled: true,
+              };
+              const next: EditState = { ...editStateRef.current, lensBlur: nextLb };
+              editStateRef.current = next;
+              setEditState(next);
+              renderPreviewNow(false);
+            }}
+            onToggleBrushErase={() => {
+              const nextVal = !lensBlurBrushEraseModeRef.current;
+              lensBlurBrushEraseModeRef.current = nextVal;
+              setLensBlurBrushEraseMode(nextVal);
+              updateLensBlurOverlayLayout();
+            }}
+            onClearBrush={() => {
+              const cur = editStateRef.current.lensBlur;
+              const nextLb: LensBlurState = {
+                ...cur,
+                brushData: new Uint8Array(0),
+                brushVersion: (cur.brushVersion || 0) + 1,
+              };
+              const next: EditState = { ...editStateRef.current, lensBlur: nextLb };
+              editStateRef.current = next;
+              setEditState(next);
+              renderPreviewNow(false);
+              showToast('Focus brush cleared', 1400);
+            }}
+            onPropInput={(prop, value) => {
+              const cur = editStateRef.current.lensBlur;
+              const autoEnable =
+                prop === 'blurAmount' ||
+                prop === 'highlightBoost' ||
+                prop === 'bokehBrightness' ||
+                prop === 'bokehSize' ||
+                prop === 'depthHint';
+              const nextLb: LensBlurState = {
+                ...cur,
+                [prop]: value,
+                enabled: autoEnable ? true : cur.enabled,
+              };
+              const next: EditState = { ...editStateRef.current, lensBlur: nextLb };
+              editStateRef.current = next;
+              setEditState(next);
+              updateLensBlurOverlayLayout();
+              if (nextLb.enabled && nextLb.blurAmount > 0) {
+                schedulePreviewRender(true);
+              }
+            }}
+            onPropCommit={() => {
+              if (isLensBlurActive(editStateRef.current.lensBlur)) {
+                renderPreviewNow(false);
+              } else {
+                updateLensBlurOverlayLayout();
+              }
+            }}
+            onPropReset={(prop) => {
+              const defLb = createDefaultLensBlurState();
+              const nextLb: LensBlurState = {
+                ...editStateRef.current.lensBlur,
+                [prop]: defLb[prop],
+              };
+              const next: EditState = { ...editStateRef.current, lensBlur: nextLb };
+              editStateRef.current = next;
+              setEditState(next);
+              renderPreviewNow(false);
+            }}
+          />
+        );
+
+        const updateRetouchNumericSlider = (
+          key: RetouchNumericSliderKey,
+          value: number,
+          flush: boolean
+        ) => {
+          const cur = editStateRef.current.retouch;
+          const clamped = Math.max(0, Math.min(100, Math.round(value)));
+          let nextRt: RetouchState;
+          if (cur.selectedFaceIndex >= 0) {
+            const idx = cur.selectedFaceIndex;
+            const nextPer = [...cur.perFace];
+            while (nextPer.length <= idx) {
+              nextPer.push({ ...cur.global });
+            }
+            nextPer[idx] = { ...nextPer[idx], [key]: clamped };
+            nextRt = { ...cur, perFace: nextPer, enabled: clamped > 0 ? true : cur.enabled };
+          } else {
+            nextRt = {
+              ...cur,
+              global: { ...cur.global, [key]: clamped },
+              perFace: [],
+              enabled: clamped > 0 ? true : cur.enabled,
+            };
+          }
+          const next: EditState = { ...editStateRef.current, retouch: nextRt };
+          editStateRef.current = next;
+          setEditState(next);
+          if (flush) renderPreviewNow(false);
+          else schedulePreviewRender(true);
+        };
+
+        const sharedRetouchNode = (
+          <RetouchPanel
+            active={showDesktopOrTablet || activeTab === 'retouch'}
+            disabled={!hasPhoto}
+            retouch={editState.retouch}
+            faces={retouchFaces}
+            spots={editState.spots}
+            detecting={retouchDetecting}
+            progress={retouchProgress}
+            modelError={retouchModelError}
+            hasAttemptedDetect={retouchHasAttemptedDetect}
+            isHoldingBefore={retouchHoldingBefore}
+            tapBlemishMode={retouchTapBlemishMode}
+            autoBlemishRunning={retouchAutoBlemishRunning}
+            showManualOverlay={retouchShowManualOverlay}
+            brushEraseMode={retouchBrushEraseMode}
+            onToggleEnabled={() => {
+              const cur = editStateRef.current.retouch;
+              const nextRt: RetouchState = { ...cur, enabled: !cur.enabled };
+              const next: EditState = { ...editStateRef.current, retouch: nextRt };
+              editStateRef.current = next;
+              setEditState(next);
+              renderPreviewNow(false);
+            }}
+            onBeforeHoldStart={() => {
+              retouchHoldingBeforeRef.current = true;
+              setRetouchHoldingBefore(true);
+              renderPreviewNow(false);
+            }}
+            onBeforeHoldEnd={() => {
+              if (!retouchHoldingBeforeRef.current) return;
+              retouchHoldingBeforeRef.current = false;
+              setRetouchHoldingBefore(false);
+              renderPreviewNow(false);
+            }}
+            onReset={() => {
+              const defRt = createDefaultRetouchState();
+              const next: EditState = { ...editStateRef.current, retouch: defRt };
+              editStateRef.current = next;
+              setEditState(next);
+              retouchBrushDragRef.current = null;
+              retouchBrushCursorRef.current = null;
+              retouchTapBlemishModeRef.current = false;
+              setRetouchTapBlemishMode(false);
+              renderPreviewNow(false);
+              showToast('Retouch reset', 1400);
+            }}
+            onSelectFace={(faceIndex) => {
+              const cur = editStateRef.current.retouch;
+              const nextPer = [...cur.perFace];
+              if (faceIndex >= 0) {
+                while (nextPer.length <= faceIndex) {
+                  nextPer.push({ ...cur.global });
+                }
+              }
+              const nextRt: RetouchState = {
+                ...cur,
+                selectedFaceIndex: faceIndex,
+                perFace: nextPer,
+              };
+              const next: EditState = { ...editStateRef.current, retouch: nextRt };
+              editStateRef.current = next;
+              setEditState(next);
+              updateRetouchOverlayLayout();
+            }}
+            onRedetectFaces={() => {
+              void triggerRetouchFaceDetect(true);
+            }}
+            onDismissError={() => setRetouchModelError(null)}
+            onSliderInput={(key, val) => updateRetouchNumericSlider(key, val, false)}
+            onSliderCommit={() => renderPreviewNow(false)}
+            onSliderReset={(key) => updateRetouchNumericSlider(key, 0, true)}
+            onLipColorChange={(hex, commit) => {
+              const cur = editStateRef.current.retouch;
+              let nextRt: RetouchState;
+              if (cur.selectedFaceIndex >= 0) {
+                const idx = cur.selectedFaceIndex;
+                const nextPer = [...cur.perFace];
+                while (nextPer.length <= idx) {
+                  nextPer.push({ ...cur.global });
+                }
+                nextPer[idx] = { ...nextPer[idx], lipColorHex: hex };
+                nextRt = { ...cur, perFace: nextPer };
+              } else {
+                nextRt = {
+                  ...cur,
+                  global: { ...cur.global, lipColorHex: hex },
+                  perFace: cur.perFace.map((f) => ({ ...f, lipColorHex: hex })),
+                };
+              }
+              const next: EditState = { ...editStateRef.current, retouch: nextRt };
+              editStateRef.current = next;
+              setEditState(next);
+              if (commit) renderPreviewNow(false);
+              else schedulePreviewRender(true);
+            }}
+            onToggleTapBlemishMode={() => {
+              const nextVal = !retouchTapBlemishModeRef.current;
+              retouchTapBlemishModeRef.current = nextVal;
+              setRetouchTapBlemishMode(nextVal);
+              updateRetouchOverlayLayout();
+            }}
+            onAutoBlemish={() => {
+              const { previewSourceCanvas } = getOffscreenCanvases();
+              if (!previewSourceCanvas.width || retouchFacesRef.current.length === 0) return;
+              setRetouchAutoBlemishRunning(true);
+              requestAnimationFrame(() => {
+                try {
+                  const found = findAutoBlemishesInSkin({
+                    source: previewSourceCanvas,
+                    width: previewSourceCanvas.width,
+                    height: previewSourceCanvas.height,
+                    faces: retouchFacesRef.current,
+                    selectedFaceIndex: editStateRef.current.retouch.selectedFaceIndex,
+                    existingSpots: editStateRef.current.spots,
+                  });
+                  if (found.length === 0) {
+                    showToast('No prominent skin blemishes found', 1600);
+                  } else {
+                    const room = Math.max(0, spotUtils.MAX_SPOTS - editStateRef.current.spots.length);
+                    const toAdd = found.slice(0, room);
+                    const nextSpots = [...editStateRef.current.spots, ...toAdd];
+                    selectedSpotIndexRef.current = nextSpots.length - 1;
+                    setSelectedSpotIndex(nextSpots.length - 1);
+                    const nextEdit: EditState = {
+                      ...editStateRef.current,
+                      spots: nextSpots,
+                      retouch: { ...editStateRef.current.retouch, enabled: true },
+                    };
+                    editStateRef.current = nextEdit;
+                    setEditState(nextEdit);
+                    renderPreviewNow(false);
+                    showToast(
+                      `Removed ${toAdd.length} skin blemish${toAdd.length === 1 ? '' : 'es'}`,
+                      1600
+                    );
+                  }
+                } finally {
+                  setRetouchAutoBlemishRunning(false);
+                }
+              });
+            }}
+            onRemoveLastSpot={() => {
+              const cur = editStateRef.current.spots;
+              if (cur.length === 0) return;
+              const nextSpots = cur.slice(0, cur.length - 1);
+              selectedSpotIndexRef.current = nextSpots.length - 1;
+              setSelectedSpotIndex(nextSpots.length - 1);
+              const nextEdit: EditState = { ...editStateRef.current, spots: nextSpots };
+              editStateRef.current = nextEdit;
+              setEditState(nextEdit);
+              renderPreviewNow(false);
+            }}
+            onSetManualMode={(manual) => {
+              const cur = editStateRef.current.retouch;
+              const updated = manual
+                ? ensureRetouchManualBrushAllocated({ ...cur, manualMode: true })
+                : { ...cur, manualMode: false };
+              const next: EditState = { ...editStateRef.current, retouch: updated };
+              editStateRef.current = next;
+              setEditState(next);
+              if (manual) {
+                retouchTapBlemishModeRef.current = false;
+                setRetouchTapBlemishMode(false);
+              }
+              renderPreviewNow(false);
+            }}
+            onToggleShowManualOverlay={() => {
+              const nextVal = !retouchShowManualOverlayRef.current;
+              retouchShowManualOverlayRef.current = nextVal;
+              setRetouchShowManualOverlay(nextVal);
+              updateRetouchOverlayLayout();
+            }}
+            onToggleBrushErase={() => {
+              const nextVal = !retouchBrushEraseModeRef.current;
+              retouchBrushEraseModeRef.current = nextVal;
+              setRetouchBrushEraseMode(nextVal);
+              updateRetouchOverlayLayout();
+            }}
+            onClearManualBrush={() => {
+              const cur = editStateRef.current.retouch;
+              const nextRt: RetouchState = {
+                ...cur,
+                manualBrushData: new Uint8Array(cur.manualBrushWidth * cur.manualBrushHeight),
+                manualBrushVersion: (cur.manualBrushVersion || 0) + 1,
+              };
+              const next: EditState = { ...editStateRef.current, retouch: nextRt };
+              editStateRef.current = next;
+              setEditState(next);
+              renderPreviewNow(false);
+              showToast('Manual brush mask cleared', 1400);
+            }}
+            onManualPropInput={(prop, value) => {
+              const cur = editStateRef.current.retouch;
+              const nextRt: RetouchState = {
+                ...cur,
+                [prop]: value,
+                enabled: prop === 'manualSmoothing' && value > 0 ? true : cur.enabled,
+              };
+              const next: EditState = { ...editStateRef.current, retouch: nextRt };
+              editStateRef.current = next;
+              setEditState(next);
+              updateRetouchOverlayLayout();
+              if (prop === 'manualSmoothing') {
+                schedulePreviewRender(true);
+              }
+            }}
+            onManualPropCommit={() => renderPreviewNow(false)}
+            onManualPropReset={(prop) => {
+              const defRt = createDefaultRetouchState();
+              const nextRt: RetouchState = {
+                ...editStateRef.current.retouch,
+                [prop]: defRt[prop],
+              };
+              const next: EditState = { ...editStateRef.current, retouch: nextRt };
+              editStateRef.current = next;
+              setEditState(next);
+              renderPreviewNow(false);
             }}
           />
         );
@@ -7177,18 +10459,123 @@ export const App: React.FC = () => {
           />
         );
 
+        const sharedQuickNode = (
+          <QuickPanel
+            active={showDesktopOrTablet || activeTab === 'quick'}
+            disabled={!hasPhoto}
+            activeActionId={activeQuickActionId}
+            intensity={quickIntensity}
+            canRevert={activeQuickActionId !== null && quickBaseStateRef.current !== null}
+            grainSeed={editState.grainSeed}
+            thumbSourceCanvas={presetThumbCanvasRef.current}
+            thumbVersion={presetThumbVersion}
+            previewRefEdge={previewRefEdge}
+            onApplyAction={handleApplyQuickAction}
+            onIntensityInput={handleQuickIntensityInput}
+            onIntensityCommit={handleQuickIntensityCommit}
+            onRevert={handleQuickRevert}
+          />
+        );
+
         const sharedGeometryNode = (
           <GeometryPanel
             active={showDesktopOrTablet || activeTab === 'geometry'}
             disabled={!hasPhoto}
             rotation={editState.rotation}
             straighten={editState.straighten}
+            perspective={editState.perspective || createDefaultPerspective()}
+            showPerspectiveGrid={showPerspectiveGrid}
+            guidedUprightActive={guidedUprightActive}
             onRotate90={cropActions.onRotate90}
             onStraightenInput={cropActions.onStraightenInput}
             onStraightenCommit={cropActions.onStraightenCommit}
             onStraightenReset={cropActions.onStraightenReset}
             onResetGeometry={() => {
-              const next = { ...editStateRef.current, rotation: 0, straighten: 0 };
+              guidedUprightActiveRef.current = false;
+              setGuidedUprightActive(false);
+              guidedActiveLineIndexRef.current = -1;
+              setGuidedActiveLineIndex(-1);
+              const next: EditState = {
+                ...editStateRef.current,
+                rotation: 0,
+                straighten: 0,
+                perspective: createDefaultPerspective(),
+              };
+              editStateRef.current = next;
+              setEditState(next);
+              renderPreviewNow(false);
+            }}
+            onRunAutoUpright={handleRunAutoUpright}
+            onToggleGuidedUpright={() => {
+              const nextGuided = !guidedUprightActiveRef.current;
+              guidedUprightActiveRef.current = nextGuided;
+              setGuidedUprightActive(nextGuided);
+              if (nextGuided && activeOverlayToolRef.current !== 'geometry') {
+                syncPendingBaselinesFromState(editStateRef.current);
+                activeOverlayToolRef.current = 'geometry';
+                setActiveOverlayTool('geometry');
+              }
+              requestAnimationFrame(() => renderPreviewNow(false));
+            }}
+            onClearGuideLines={() => {
+              const curPersp = editStateRef.current.perspective || createDefaultPerspective();
+              guidedActiveLineIndexRef.current = -1;
+              setGuidedActiveLineIndex(-1);
+              const nextPersp: PerspectiveState = {
+                ...curPersp,
+                guidedLines: [],
+                uprightMode: curPersp.uprightMode === 'guided' ? 'off' : curPersp.uprightMode,
+                vertical: curPersp.uprightMode === 'guided' ? 0 : curPersp.vertical,
+                horizontal: curPersp.uprightMode === 'guided' ? 0 : curPersp.horizontal,
+                rotate: curPersp.uprightMode === 'guided' ? 0 : curPersp.rotate,
+              };
+              const next: EditState = { ...editStateRef.current, perspective: nextPersp };
+              editStateRef.current = next;
+              setEditState(next);
+              renderPreviewNow(false);
+            }}
+            onTogglePerspectiveGrid={() => {
+              const nextGrid = !showPerspectiveGridRef.current;
+              showPerspectiveGridRef.current = nextGrid;
+              setShowPerspectiveGrid(nextGrid);
+              requestAnimationFrame(() => renderPreviewNow(false));
+            }}
+            onToggleConstrainCrop={() => {
+              const curPersp = editStateRef.current.perspective || createDefaultPerspective();
+              const next: EditState = {
+                ...editStateRef.current,
+                perspective: {
+                  ...curPersp,
+                  constrainCrop: !curPersp.constrainCrop,
+                },
+              };
+              editStateRef.current = next;
+              setEditState(next);
+              renderPreviewNow(false);
+            }}
+            onPerspectiveInput={(prop, val) => {
+              const curPersp = editStateRef.current.perspective || createDefaultPerspective();
+              const nextPersp = sanitizePerspective({
+                ...curPersp,
+                [prop]: val,
+                uprightMode: 'off',
+              });
+              const next: EditState = { ...editStateRef.current, perspective: nextPersp };
+              editStateRef.current = next;
+              setEditState(next);
+              schedulePreviewRender(true);
+            }}
+            onPerspectiveCommit={() => {
+              renderPreviewNow(false);
+            }}
+            onPerspectiveResetProp={(prop) => {
+              const def = prop === 'scale' ? 100 : 0;
+              const curPersp = editStateRef.current.perspective || createDefaultPerspective();
+              const nextPersp = sanitizePerspective({
+                ...curPersp,
+                [prop]: def,
+              });
+              const next: EditState = { ...editStateRef.current, perspective: nextPersp };
               editStateRef.current = next;
               setEditState(next);
               renderPreviewNow(false);
@@ -7246,6 +10633,8 @@ export const App: React.FC = () => {
             presetThumbSourceCanvas={presetThumbCanvasRef.current}
             presetThumbVersion={presetThumbVersion}
             previewRefEdge={previewRefEdge}
+            suggestedPresets={suggestedPresets}
+            onRefreshSuggestions={() => setAdaptiveRefreshTick((t) => t + 1)}
             onSavePresetClick={() => setSavePresetOpen(true)}
             onApplyPreset={(preset) => {
               commitAllDirtyPendingTools({ silent: true, clearOverlay: false });
@@ -7403,7 +10792,26 @@ export const App: React.FC = () => {
           />
         );
 
+        handleExportSinglePhotoRef.current = handleExportSinglePhoto;
+
+        const syncStatusLabel = !hasPhoto
+          ? ''
+          : cloudSyncPhase === 'syncing_library' ||
+              cloudSyncPhase === 'uploading' ||
+              cloudSyncPhase === 'restoring'
+            ? 'Syncing…'
+            : cloudSyncPhase === 'waiting_wifi'
+              ? 'Waiting Wi-Fi'
+              : cloudSyncPhase === 'error'
+                ? 'Sync error'
+                : autosaveVisible
+                  ? 'Saved'
+                  : cloudConnected && cloudLastSyncedAt
+                    ? 'Synced'
+                    : 'Saved';
+
         const desktopToolSections = [
+          { key: 'quick' as const, label: 'Quick', content: sharedQuickNode },
           { key: 'light' as const, label: 'Light', content: sharedLightNode },
           { key: 'color' as const, label: 'Color', content: sharedColorNode },
           { key: 'hsl' as const, label: 'HSL', content: sharedHslNode },
@@ -7413,8 +10821,10 @@ export const App: React.FC = () => {
           { key: 'grading' as const, label: 'Grading', content: sharedGradingNode },
           { key: 'geometry' as const, label: 'Geometry', content: sharedGeometryNode },
           { key: 'crop' as const, label: 'Crop', content: sharedCropNode },
+          { key: 'lensBlur' as const, label: 'Lens Blur', content: sharedLensBlurNode },
           { key: 'masks' as const, label: 'Masks', content: sharedMasksNode },
-          { key: 'spot' as const, label: 'Spots', content: sharedSpotNode },
+          { key: 'retouch' as const, label: 'Retouch', content: sharedRetouchNode },
+          { key: 'spot' as const, label: 'Heal', content: sharedSpotNode },
           { key: 'text' as const, label: 'Text', content: sharedTextNode },
         ];
 
@@ -7422,8 +10832,12 @@ export const App: React.FC = () => {
           <EditorView
             visible={activeView === 'editor'}
             viewportTier={viewportTier}
+            isTouchDevice={isTouchDevice}
+            isPhoneLandscape={isPhoneLandscape}
             hasPhoto={hasPhoto}
             hasEdits={hasEdits}
+            photoName={activePhotoMeta?.name || ''}
+            syncStatusLabel={syncStatusLabel}
             canUndo={historyIndex > 0}
             canRedo={historyIndex >= 0 && historyIndex < historyStack.length - 1}
             hasCopiedEdits={Boolean(copiedEdits)}
@@ -7431,10 +10845,17 @@ export const App: React.FC = () => {
             isMaximized={isMaximized}
             leftPanelOpen={leftPanelOpen}
             rightPanelOpen={rightPanelOpen}
+            leftPanelWidth={leftPanelWidth}
+            rightPanelWidth={rightPanelWidth}
             phoneSheetState={phoneSheetState}
+            preferredOpenSheetState={preferredOpenSheetState}
             phonePanelHidden={phonePanelHidden}
+            floatingMiniBarOpen={floatingMiniBarOpen}
+            language={settings.language}
+            cloudConnected={cloudConnected}
             isComparingOriginal={isComparingOriginal}
             isShowingOriginalImg={isShowingOriginalImg}
+            isHoldingBeforeRetouch={retouchHoldingBefore}
             originalFileUrl={originalFileUrl}
             rawPreviewOnly={Boolean(activePhotoMeta?.rawPreviewOnly)}
             rawProgressVisible={rawProgress.visible}
@@ -7446,13 +10867,12 @@ export const App: React.FC = () => {
             activeTab={activeTab}
             lastUsedTool={lastUsedTool}
             activeOverlayTool={activeOverlayTool}
-            geometryAngleDeg={editState.straighten}
+            geometryAngleDeg={editState.straighten + (editState.perspective?.rotate || 0)}
             focusedDesktopTool={focusedDesktopTool}
             desktopOpenSections={desktopOpenSections}
             hasPendingForTab={hasPendingForTab}
             tutorialLeftSection={tutorialLeftSection}
             tutorialRightSection={tutorialRightSection}
-            tutorialTabletMode={tutorialTabletMode}
             activePhotoRating={activePhotoMeta?.rating || 0}
             activePhotoId={activePhotoMeta?.id || null}
             albums={albums}
@@ -7480,8 +10900,11 @@ export const App: React.FC = () => {
             cropBoxRef={cropBoxRef}
             geometryOverlayRef={geometryOverlayRef}
             clippingOverlayRef={clippingOverlayRef}
+            perspectiveOverlayRef={perspectiveOverlayRef}
             maskOverlayRef={maskOverlayRef}
             spotOverlayRef={spotOverlayRef}
+            lensBlurOverlayRef={lensBlurOverlayRef}
+            retouchOverlayRef={retouchOverlayRef}
             textOverlayRef={textOverlayRef}
             wbPickerOverlayRef={wbPickerOverlayRef}
             wbLoupeRef={wbLoupeRef}
@@ -7492,18 +10915,45 @@ export const App: React.FC = () => {
             onToggleMaximize={handleToggleMaximize}
             onToggleLeftPanel={handleToggleLeftPanel}
             onToggleRightPanel={handleToggleRightPanel}
+            onResizeLeftPanelWidth={(nextW) => {
+              setLeftPanelWidth(nextW);
+              writeStoredNumber(LEFT_PANEL_WIDTH_STORAGE_KEY, nextW);
+            }}
+            onResizeRightPanelWidth={(nextW) => {
+              setRightPanelWidth(nextW);
+              writeStoredNumber(RIGHT_PANEL_WIDTH_STORAGE_KEY, nextW);
+            }}
             onChangePhoneSheetState={(next) => {
               setPhonePanelHidden(false);
               phoneSheetStateRef.current = next;
               setPhoneSheetState(next);
+              if (next !== 'collapsed') {
+                setPreferredOpenSheetState(next);
+                try {
+                  localStorage.setItem(PHONE_SHEET_SNAP_STORAGE_KEY, next);
+                } catch {
+                  // ignore
+                }
+              }
               if (next !== 'collapsed' && isPendingToolKey(activeTabRef.current)) {
                 if (activeOverlayToolRef.current !== activeTabRef.current) {
                   syncPendingBaselinesFromState(editStateRef.current);
                   activeOverlayToolRef.current = activeTabRef.current;
                   setActiveOverlayTool(activeTabRef.current);
+                  if (activeTabRef.current === 'retouch') {
+                    void triggerRetouchFaceDetect(false);
+                  }
                   requestAnimationFrame(() => renderPreviewNow(false));
                 }
               }
+            }}
+            onToggleFloatingMiniBar={() => {
+              setZoomPopoverOpen(false);
+              setFloatingMiniBarOpen((prev) => {
+                const next = !prev;
+                writeStoredBoolean(FLOATING_MINI_BAR_OPEN_STORAGE_KEY, next);
+                return next;
+              });
             }}
             onRatePhoto={(star) => void handleSetActivePhotoRating(star)}
             onSelectAlbum={(albumId) => {
@@ -7530,7 +10980,58 @@ export const App: React.FC = () => {
               setEditorMenuOpen(false);
               setSettingsOpen(true);
             }}
+            onOpenLanguage={() => {
+              setEditorMenuOpen(false);
+              setSettingsOpen(true);
+              window.setTimeout(() => {
+                document.getElementById('settings-language-section')?.scrollIntoView({
+                  behavior: 'smooth',
+                  block: 'start',
+                });
+              }, 80);
+            }}
+            onOpenBackupRestore={() => {
+              setEditorMenuOpen(false);
+              setSettingsOpen(true);
+              window.setTimeout(() => {
+                document.getElementById('settings-backup-section')?.scrollIntoView({
+                  behavior: 'smooth',
+                  block: 'center',
+                });
+              }, 80);
+            }}
+            onOpenGoogleAccount={() => {
+              setEditorMenuOpen(false);
+              setSettingsOpen(true);
+              window.setTimeout(() => {
+                document.getElementById('settings-account-section')?.scrollIntoView({
+                  behavior: 'smooth',
+                  block: 'center',
+                });
+              }, 80);
+            }}
+            onBatchExport={() => {
+              setEditorMenuOpen(false);
+              commitAllDirtyPendingTools({ silent: true, clearOverlay: true });
+              setIsSelectMode(true);
+              setActiveView('library');
+              showToast('Select photos to batch export', 2200);
+            }}
+            onOpenPhotoInfo={() => {
+              setEditorMenuOpen(false);
+              if (activePhotoMetaRef.current) {
+                handleOpenPhotoInfo(activePhotoMetaRef.current);
+              }
+            }}
             onOpenTutorial={startInteractiveTutorial}
+            onOpenShortcuts={() => {
+              setEditorMenuOpen(false);
+              setShortcutsOpen(true);
+            }}
+            onAutoEnhance={() => {
+              setEditorMenuOpen(false);
+              handleApplyQuickAction('auto_enhance');
+            }}
             onExport={() => void handleExportSinglePhoto()}
             onCancelWbEyedropper={() => {
               setIsWbEyedropperActive(false);
@@ -7574,9 +11075,26 @@ export const App: React.FC = () => {
             onSpotPointerDown={handleAddOrDragSpot}
             onSpotPointerMove={onSpotPointerMove}
             onSpotPointerUp={onSpotPointerUp}
+            onLensBlurPointerDown={onLensBlurPointerDown}
+            onLensBlurPointerMove={onLensBlurPointerMove}
+            onLensBlurPointerUp={onLensBlurPointerUp}
+            onLensBlurPointerLeave={() => {
+              lensBlurBrushCursorRef.current = null;
+              updateLensBlurOverlayLayout();
+            }}
+            onRetouchPointerDown={onRetouchPointerDown}
+            onRetouchPointerMove={onRetouchPointerMove}
+            onRetouchPointerUp={onRetouchPointerUp}
+            onRetouchPointerLeave={() => {
+              retouchBrushCursorRef.current = null;
+              updateRetouchOverlayLayout();
+            }}
             onTextPointerDown={onTextPointerDown}
             onTextPointerMove={onTextPointerMove}
             onTextPointerUp={onTextPointerUp}
+            onPerspectivePointerDown={onPerspectivePointerDown}
+            onPerspectivePointerMove={onPerspectivePointerMove}
+            onPerspectivePointerUp={onPerspectivePointerUp}
             onWbPointerDown={(e) => {
               e.stopPropagation();
               wbPointerIdRef.current = e.pointerId;
@@ -7612,8 +11130,17 @@ export const App: React.FC = () => {
               setIsComparingOriginal(false);
               renderPreviewNow(false);
             }}
+            onToggleCompare={() => {
+              if (!hasPhoto) return;
+              setEditorMenuOpen(false);
+              const next = !isComparingOriginalRef.current;
+              isComparingOriginalRef.current = next;
+              setIsComparingOriginal(next);
+              renderPreviewNow(false);
+            }}
             onToggleShowOriginal={() => {
               if (!hasPhoto) return;
+              setEditorMenuOpen(false);
               const next = !isShowingOriginalImgRef.current;
               isShowingOriginalImgRef.current = next;
               setIsShowingOriginalImg(next);
@@ -7621,15 +11148,21 @@ export const App: React.FC = () => {
                 clearZoomDetailTile();
                 if (cropOverlayRef.current) cropOverlayRef.current.classList.add('is-hidden');
                 if (geometryOverlayRef.current) geometryOverlayRef.current.classList.add('is-hidden');
+                if (perspectiveOverlayRef.current) perspectiveOverlayRef.current.classList.add('is-hidden');
                 if (clippingOverlayRef.current) clippingOverlayRef.current.classList.add('is-hidden');
                 if (maskOverlayRef.current) maskOverlayRef.current.classList.add('is-hidden');
                 if (spotOverlayRef.current) spotOverlayRef.current.classList.add('is-hidden');
+                if (lensBlurOverlayRef.current) lensBlurOverlayRef.current.classList.add('is-hidden');
+                if (retouchOverlayRef.current) retouchOverlayRef.current.classList.add('is-hidden');
                 if (textOverlayRef.current) textOverlayRef.current.classList.add('is-hidden');
               } else {
                 requestAnimationFrame(() => renderPreviewNow(false));
               }
             }}
-            onResetAll={handleResetAll}
+            onResetAll={() => {
+              setEditorMenuOpen(false);
+              handleResetAll();
+            }}
             onToggleHistogramCollapse={handleToggleHistogramCollapse}
             onToggleShadowClipping={() => {
               const next = !showShadowClippingRef.current;
@@ -7656,6 +11189,7 @@ export const App: React.FC = () => {
             snapshotsPanelNode={sharedSnapshotsNode}
             historyPanelNode={sharedHistoryNode}
           >
+            {sharedQuickNode}
             {sharedLightNode}
             {sharedColorNode}
             {sharedHslNode}
@@ -7667,6 +11201,8 @@ export const App: React.FC = () => {
             {sharedCropNode}
             {sharedMasksNode}
             {sharedSpotNode}
+            {sharedLensBlurNode}
+            {sharedRetouchNode}
             {sharedTextNode}
             {sharedPresetsNode}
             {sharedSnapshotsNode}
@@ -7795,6 +11331,7 @@ export const App: React.FC = () => {
         onBackupEditsJson={() => void handleBackupEditsJson()}
         onBackupWithPhotosZip={() => void handleBackupWithPhotosZip()}
         onRestoreBackupFile={(file) => void handleRestoreBackupFile(file)}
+        onClearAllAutoTags={handleClearAllAutoTags}
         onClearAllData={() => {
           setConfirmModal({
             open: true,
@@ -7804,6 +11341,7 @@ export const App: React.FC = () => {
             confirmText: 'Clear All',
             isDanger: true,
             onConfirm: async () => {
+              clearEphemeralFacesCache();
               await storageDb.clearAllData();
               try {
                 localStorage.removeItem(LAST_BACKUP_STORAGE_KEY);
@@ -7832,6 +11370,28 @@ export const App: React.FC = () => {
             },
           });
         }}
+      />
+
+      <PhotoInfoModal
+        open={photoInfoState.open}
+        photo={activePhotoInfoRecord}
+        albums={albums}
+        thumbUrl={activePhotoInfoRecord ? thumbUrls.get(activePhotoInfoRecord.id) || null : null}
+        scanningSingle={photoInfoState.scanning}
+        modelProgress={photoInfoState.modelProgress}
+        scanError={photoInfoState.error}
+        onClose={() =>
+          setPhotoInfoState({
+            open: false,
+            photoId: null,
+            scanning: false,
+            modelProgress: null,
+            error: null,
+          })
+        }
+        onRemoveTag={(photo, tag) => void handleRemovePhotoTag(photo, tag)}
+        onAddCustomTag={(photo, tag) => void handleAddCustomTag(photo, tag)}
+        onScanPhotoTags={(photo) => void handleScanSinglePhotoTags(photo)}
       />
 
       <PsdWarningModal
@@ -8080,6 +11640,8 @@ export const App: React.FC = () => {
         }}
         onCancel={() => setBackupSavePrompt(null)}
       />
+
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 
       <TutorialOverlay
         open={tutorialOpen}

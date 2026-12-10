@@ -1,9 +1,18 @@
 import React from 'react';
+import type { ContentTagModelProgress, LibraryTagCount } from '../../engine/contentTagging';
 import type {
   LibraryFileTypeFilter,
   LibraryFilters,
   LibrarySortBy,
 } from '../../types/editor';
+
+export interface LibraryScanStateUi {
+  active: boolean;
+  paused: boolean;
+  scanned: number;
+  total: number;
+  currentName: string;
+}
 
 interface LibraryOrgToolbarProps {
   visible: boolean;
@@ -11,12 +20,21 @@ interface LibraryOrgToolbarProps {
   sortBy: LibrarySortBy;
   filters: LibraryFilters;
   filterPanelOpen: boolean;
+  topTags: LibraryTagCount[];
+  unscannedTagCount: number;
+  scanState: LibraryScanStateUi;
+  tagModelProgress: ContentTagModelProgress | null;
+  tagModelError: string | null;
   onSearchChange: (q: string) => void;
   onClearSearch: () => void;
   onSortChange: (sortBy: LibrarySortBy) => void;
   onToggleFilterPanel: () => void;
   onFiltersChange: (next: LibraryFilters) => void;
   onClearAllFiltersAndSearch: () => void;
+  onScanLibrary: () => void;
+  onPauseResumeScan: () => void;
+  onCancelScan: () => void;
+  onDismissTagError: () => void;
 }
 
 const RATING_OPTIONS = [
@@ -52,18 +70,28 @@ export const LibraryOrgToolbar: React.FC<LibraryOrgToolbarProps> = ({
   sortBy,
   filters,
   filterPanelOpen,
+  topTags,
+  unscannedTagCount,
+  scanState,
+  tagModelProgress,
+  tagModelError,
   onSearchChange,
   onClearSearch,
   onSortChange,
   onToggleFilterPanel,
   onFiltersChange,
   onClearAllFiltersAndSearch,
+  onScanLibrary,
+  onPauseResumeScan,
+  onCancelScan,
+  onDismissTagError,
 }) => {
   let activeFilterCount = 0;
   if (filters.minRating > 0) activeFilterCount += 1;
   if (filters.flag !== 'all') activeFilterCount += 1;
   if (filters.editedOnly) activeFilterCount += 1;
   if (filters.fileType !== 'all') activeFilterCount += 1;
+  if (filters.tag) activeFilterCount += 1;
 
   const chips: { key: string; label: string; ariaLabel: string; onClear: () => void }[] = [];
   if (searchQuery.trim()) {
@@ -72,6 +100,14 @@ export const LibraryOrgToolbar: React.FC<LibraryOrgToolbarProps> = ({
       label: `Search: "${searchQuery.trim()}"`,
       ariaLabel: 'Clear search filter',
       onClear: onClearSearch,
+    });
+  }
+  if (filters.tag) {
+    chips.push({
+      key: 'tag',
+      label: `Tag: #${filters.tag}`,
+      ariaLabel: `Clear tag filter ${filters.tag}`,
+      onClear: () => onFiltersChange({ ...filters, tag: null }),
     });
   }
   if (filters.minRating > 0) {
@@ -121,7 +157,7 @@ export const LibraryOrgToolbar: React.FC<LibraryOrgToolbarProps> = ({
       data-tutorial="library"
       aria-label="Search, sort, and filter photos"
     >
-      <div className="library-search-row">
+      <div className="library-search-row" data-tutorial="search-by-content">
         <div className="library-search-box">
           <svg className="library-search-icon" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z" />
@@ -130,8 +166,8 @@ export const LibraryOrgToolbar: React.FC<LibraryOrgToolbarProps> = ({
             type="search"
             id="library-search-input"
             className="library-search-input"
-            placeholder="Search by file name…"
-            aria-label="Search photos by file name"
+            placeholder="Search name or content (dog, beach, sunset)…"
+            aria-label="Search photos by file name or content tag"
             autoComplete="off"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
@@ -190,7 +226,141 @@ export const LibraryOrgToolbar: React.FC<LibraryOrgToolbarProps> = ({
             {activeFilterCount}
           </span>
         </button>
+
+        <button
+          type="button"
+          id="library-scan-tags-btn"
+          className={
+            scanState.active
+              ? 'btn btn-secondary library-scan-btn is-scanning'
+              : 'btn btn-secondary library-scan-btn'
+          }
+          disabled={scanState.active}
+          title={
+            unscannedTagCount > 0
+              ? `Scan ${unscannedTagCount} photo${unscannedTagCount === 1 ? '' : 's'} on-device for content search`
+              : 'All library photos have been scanned for content tags'
+          }
+          onClick={onScanLibrary}
+        >
+          <svg className="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21.41 11.58l-9-9C12.05 2.22 11.55 2 11 2H4c-1.1 0-2 .9-2 2v7c0 .55.22 1.05.59 1.42l9 9c.36.36.86.58 1.41.58.55 0 1.05-.22 1.41-.59l7-7c.37-.36.59-.86.59-1.41 0-.55-.23-1.06-.59-1.42zM5.5 7C4.67 7 4 6.33 4 5.5S4.67 4 5.5 4 7 4.67 7 5.5 6.33 7 5.5 7z" />
+          </svg>
+          <span>{scanState.active ? 'Scanning…' : 'Scan library'}</span>
+          {!scanState.active && unscannedTagCount > 0 && (
+            <span className="scan-count-dot" id="library-unscanned-badge">
+              {unscannedTagCount}
+            </span>
+          )}
+        </button>
       </div>
+
+      {(scanState.active || tagModelProgress) && (
+        <div className="library-scan-banner" id="library-scan-banner" role="status">
+          <div className="library-scan-banner-head">
+            <div className="library-scan-banner-copy">
+              <strong className="library-scan-banner-title">
+                {tagModelProgress
+                  ? tagModelProgress.label
+                  : scanState.paused
+                    ? `Paused (${scanState.scanned} / ${scanState.total})`
+                    : `Scanning ${scanState.scanned} / ${scanState.total}`}
+              </strong>
+              {!tagModelProgress && scanState.currentName && (
+                <span className="library-scan-banner-sub">{scanState.currentName}</span>
+              )}
+            </div>
+            {scanState.active && (
+              <div className="library-scan-banner-actions">
+                <button
+                  type="button"
+                  id="library-scan-pause-btn"
+                  className="btn btn-secondary btn-compact"
+                  onClick={onPauseResumeScan}
+                >
+                  {scanState.paused ? 'Resume' : 'Pause'}
+                </button>
+                <button
+                  type="button"
+                  id="library-scan-cancel-btn"
+                  className="btn btn-ghost btn-compact"
+                  onClick={onCancelScan}
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="library-scan-progress-track">
+            <div
+              className="library-scan-progress-fill"
+              style={{
+                width: `${
+                  tagModelProgress
+                    ? Math.max(4, Math.min(100, tagModelProgress.pct))
+                    : scanState.total > 0
+                      ? Math.max(3, Math.round((scanState.scanned / scanState.total) * 100))
+                      : 0
+                }%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {tagModelError && (
+        <div className="library-tag-error-banner" id="library-tag-error-banner" role="alert">
+          <span>{tagModelError}</span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-compact"
+            aria-label="Dismiss tagging notice"
+            onClick={onDismissTagError}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {(topTags.length > 0 || filters.tag) && (
+        <div
+          className="library-tag-chips-bar"
+          id="library-tag-chips-bar"
+          aria-label="Filter by content tags"
+        >
+          <span className="library-tag-chips-label">Tags</span>
+          {topTags.map((item) => {
+            const isSelected = filters.tag === item.tag;
+            return (
+              <button
+                key={item.tag}
+                type="button"
+                className={isSelected ? 'library-content-tag-chip is-active' : 'library-content-tag-chip'}
+                aria-pressed={isSelected}
+                onClick={() =>
+                  onFiltersChange({
+                    ...filters,
+                    tag: isSelected ? null : item.tag,
+                  })
+                }
+              >
+                <span>{item.tag}</span>
+                <span className="library-content-tag-count">{item.count}</span>
+              </button>
+            );
+          })}
+          {(filters.tag || searchQuery.trim() || activeFilterCount > 0) && (
+            <button
+              type="button"
+              id="library-tag-clear-filters-btn"
+              className="library-clear-filters-chip"
+              onClick={onClearAllFiltersAndSearch}
+            >
+              Clear filters
+            </button>
+          )}
+        </div>
+      )}
 
       <div
         className={filterPanelOpen ? 'library-filter-panel' : 'library-filter-panel is-hidden'}

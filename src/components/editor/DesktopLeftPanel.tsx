@@ -36,7 +36,9 @@ const LEFT_RAIL_ITEMS: { key: LeftSectionKey; label: string; icon: React.ReactNo
 
 interface DesktopLeftPanelProps {
   open: boolean;
+  panelWidth: number;
   onToggleOpen: () => void;
+  onResizeWidth: (width: number) => void;
   albums: AlbumRecord[];
   allPhotos: PhotoRecord[];
   filteredPhotos: PhotoRecord[];
@@ -57,7 +59,9 @@ interface DesktopLeftPanelProps {
  */
 export const DesktopLeftPanel: React.FC<DesktopLeftPanelProps> = ({
   open,
+  panelWidth,
   onToggleOpen,
+  onResizeWidth,
   albums,
   allPhotos,
   filteredPhotos,
@@ -172,6 +176,7 @@ export const DesktopLeftPanel: React.FC<DesktopLeftPanelProps> = ({
         id="desktop-left-panel"
         aria-label="Library, Presets, Snapshots, and History"
         aria-hidden={!open}
+        style={open ? ({ width: `${panelWidth}px` } as React.CSSProperties) : undefined}
       >
         <div className="desktop-panel-head">
           <span className="desktop-panel-title">Catalog &amp; Looks</span>
@@ -357,6 +362,32 @@ export const DesktopLeftPanel: React.FC<DesktopLeftPanelProps> = ({
           </section>
         </div>
       </aside>
+
+      {open && (
+        <div
+          className="desktop-resize-handle is-left"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize left panel"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            const startX = e.clientX;
+            const startW = panelWidth;
+            const onMove = (mv: PointerEvent) => {
+              const next = Math.max(210, Math.min(420, Math.round(startW + (mv.clientX - startX))));
+              onResizeWidth(next);
+            };
+            const onUp = () => {
+              window.removeEventListener('pointermove', onMove);
+              window.removeEventListener('pointerup', onUp);
+              window.removeEventListener('pointercancel', onUp);
+            };
+            window.addEventListener('pointermove', onMove);
+            window.addEventListener('pointerup', onUp);
+            window.addEventListener('pointercancel', onUp);
+          }}
+        />
+      )}
     </div>
   );
 };

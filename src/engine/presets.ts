@@ -3,6 +3,8 @@ import {
   ADJUSTMENT_KEYS,
   areCurvesEqual,
   areGradingStatesEqual,
+  areLensBlurStatesEqual,
+  areRetouchStatesEqual,
   clampDetailValue,
   clampEffectsValue,
   cloneEditState,
@@ -16,7 +18,15 @@ import {
   GRADING_WHEEL_KEYS,
   HSL_COLOR_KEYS,
   HSL_PROPS,
+  isLensBlurActive,
+  isRetouchActive,
   normalizeWbPresetKey,
+  RETOUCH_SLIDER_KEYS,
+  sanitizeLensBlurState,
+  sanitizeRetouchSliders,
+  sanitizeRetouchState,
+  serializeLensBlurForJson,
+  serializeRetouchForJson,
   VIGNETTE_KEYS,
 } from './editState';
 import type {
@@ -1275,6 +1285,13 @@ export function sanitizeUserPreset(raw: unknown): PresetRecord | null {
         ? obj.settings
         : null;
   if (!id || !name || !rawValues) return null;
+  const valuesObj = { ...(rawValues as Record<string, unknown>) };
+  if (valuesObj.lensBlur && typeof valuesObj.lensBlur === 'object') {
+    valuesObj.lensBlur = sanitizeLensBlurState(valuesObj.lensBlur as Partial<EditState['lensBlur']>);
+  }
+  if (valuesObj.retouch && typeof valuesObj.retouch === 'object') {
+    valuesObj.retouch = sanitizeRetouchState(valuesObj.retouch as Partial<EditState['retouch']>);
+  }
   return {
     id,
     name: name.slice(0, 48),
@@ -1283,7 +1300,7 @@ export function sanitizeUserPreset(raw: unknown): PresetRecord | null {
       typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt)
         ? obj.createdAt
         : Date.now(),
-    values: rawValues as Partial<EditState>,
+    values: valuesObj as Partial<EditState>,
   };
 }
 
@@ -1304,7 +1321,21 @@ export function loadUserPresetsFromLocalStorage(): PresetRecord[] {
 
 export function saveUserPresetsToLocalStorage(presets: PresetRecord[]): void {
   try {
-    localStorage.setItem(USER_PRESETS_STORAGE_KEY, JSON.stringify(presets));
+    const serializable = presets.map((p) => {
+      const vals = p.values;
+      if (vals && (vals.lensBlur || vals.retouch)) {
+        return {
+          ...p,
+          values: {
+            ...vals,
+            ...(vals.lensBlur ? { lensBlur: serializeLensBlurForJson(vals.lensBlur) } : {}),
+            ...(vals.retouch ? { retouch: serializeRetouchForJson(vals.retouch) } : {}),
+          },
+        };
+      }
+      return p;
+    });
+    localStorage.setItem(USER_PRESETS_STORAGE_KEY, JSON.stringify(serializable));
   } catch {
     // ignore quota errors
   }
@@ -1441,6 +1472,14 @@ export function doesEditStateMatchPreset(state: EditState, preset: PresetRecord)
   );
   if (!hslMatch) return false;
 
+  if (s.lensBlur && !areLensBlurStatesEqual(state.lensBlur, s.lensBlur)) {
+    return false;
+  }
+
+  if (s.retouch && !areRetouchStatesEqual(state.retouch, s.retouch)) {
+    return false;
+  }
+
   const presetCurve = curveUtils.cloneCurves(s.curve);
   return areCurvesEqual(state.curve, presetCurve);
 }
@@ -1548,6 +1587,61 @@ export function applyPresetToEditState(
       if (!Array.isArray(targetPts) || targetPts.length < 2) return;
       next.curve[ch] = blendCurveChannelPoints(baseState.curve[ch], targetPts, t);
     });
+  }
+
+  if (s.lensBlur && isLensBlurActive(s.lensBlur)) {
+    const targetLb = sanitizeLensBlurState(s.lensBlur);
+    const baseLb = sanitizeLensBlurState(baseState.lensBlur);
+    const startBlur = baseLb.enabled ? baseLb.blurAmount : 0;
+    const blendedBlur = Math.max(0, Math.min(100, Math.round(startBlur + (targetLb.blurAmount - startBlur) * t)));
+    next.lensBlur = {
+      ...targetLb,
+      enabled: blendedBlur > 0,
+      blurAmount: blendedBlur,
+      highlightBoost: Math.max(
+        0,
+        Math.min(100, Math.round(baseLb.highlightBoost + (targetLb.highlightBoost - baseLb.highlightBoost) * t))
+      ),
+      bokehBrightness: Math.max(
+        0,
+        Math.min(100, Math.round(baseLb.bokehBrightness + (targetLb.bokehBrightness - baseLb.bokehBrightness) * t))
+      ),
+      bokehSize: Math.max(
+        0,
+        Math.min(100, Math.round(baseLb.bokehSize + (targetLb.bokehSize - baseLb.bokehSize) * t))
+      ),
+      depthHint: Math.max(
+        0,
+        Math.min(100, Math.round(baseLb.depthHint + (targetLb.depthHint - baseLb.depthHint) * t))
+      ),
+    };
+  }
+
+  if (s.retouch && isRetouchActive(s.retouch)) {
+    const targetRt = sanitizeRetouchState(s.retouch);
+    const baseRt = sanitizeRetouchState(baseState.retouch);
+    const nextGlobal = sanitizeRetouchSliders(baseRt.global);
+    RETOUCH_SLIDER_KEYS.forEach((k) => {
+      const baseVal = baseRt.enabled ? baseRt.global[k] : 0;
+      nextGlobal[k] = Math.max(0, Math.min(100, Math.round(baseVal + (targetRt.global[k] - baseVal) * t)));
+    });
+    nextGlobal.lipColorHex = t >= 0.5 ? targetRt.global.lipColorHex : baseRt.global.lipColorHex;
+    next.retouch = {
+      ...baseRt,
+      enabled: true,
+      selectedFaceIndex: -1,
+      global: nextGlobal,
+      perFace: targetRt.perFace.map((pf, idx) => {
+        const basePf = baseRt.enabled && baseRt.perFace[idx] ? baseRt.perFace[idx] : baseRt.global;
+        const blended = sanitizeRetouchSliders(basePf);
+        RETOUCH_SLIDER_KEYS.forEach((k) => {
+          const bv = baseRt.enabled ? basePf[k] : 0;
+          blended[k] = Math.max(0, Math.min(100, Math.round(bv + (pf[k] - bv) * t)));
+        });
+        blended.lipColorHex = t >= 0.5 ? pf.lipColorHex : basePf.lipColorHex;
+        return blended;
+      }),
+    };
   }
 
   return next;

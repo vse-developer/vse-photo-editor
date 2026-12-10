@@ -2,6 +2,7 @@ import React from 'react';
 import { EditorTopBar } from './EditorTopBar';
 import { EditorStage } from './EditorStage';
 import { PreviewBottomBar } from './PreviewBottomBar';
+import { PhoneFloatingMiniToolbar } from './PhoneFloatingMiniToolbar';
 import { ControlDeck } from './ControlDeck';
 import { DesktopLeftPanel } from './DesktopLeftPanel';
 import {
@@ -12,6 +13,7 @@ import {
 import { HistogramDock } from './HistogramDock';
 import type {
   AlbumRecord,
+  AppLanguage,
   EditorTabKey,
   PendingToolKey,
   PhoneSheetState,
@@ -22,8 +24,12 @@ import type {
 interface EditorViewProps {
   visible: boolean;
   viewportTier: ViewportTier;
+  isTouchDevice: boolean;
+  isPhoneLandscape: boolean;
   hasPhoto: boolean;
   hasEdits: boolean;
+  photoName: string;
+  syncStatusLabel: string;
   canUndo: boolean;
   canRedo: boolean;
   hasCopiedEdits: boolean;
@@ -31,10 +37,17 @@ interface EditorViewProps {
   isMaximized: boolean;
   leftPanelOpen: boolean;
   rightPanelOpen: boolean;
+  leftPanelWidth: number;
+  rightPanelWidth: number;
   phoneSheetState: PhoneSheetState;
+  preferredOpenSheetState: Exclude<PhoneSheetState, 'collapsed'>;
   phonePanelHidden: boolean;
+  floatingMiniBarOpen: boolean;
+  language?: AppLanguage;
+  cloudConnected: boolean;
   isComparingOriginal: boolean;
   isShowingOriginalImg: boolean;
+  isHoldingBeforeRetouch?: boolean;
   originalFileUrl: string | null;
   rawPreviewOnly: boolean;
   rawProgressVisible: boolean;
@@ -52,7 +65,6 @@ interface EditorViewProps {
   hasPendingForTab: (tab: EditorTabKey) => boolean;
   tutorialLeftSection?: 'library' | 'presets' | 'snapshots' | 'history' | null;
   tutorialRightSection?: RightToolSectionKey | null;
-  tutorialTabletMode?: 'tools' | 'presets' | 'snapshots' | 'history' | null;
   activePhotoRating: number;
   activePhotoId: string | null;
   albums: AlbumRecord[];
@@ -80,8 +92,11 @@ interface EditorViewProps {
   cropBoxRef: React.RefObject<HTMLDivElement | null>;
   geometryOverlayRef: React.RefObject<HTMLDivElement | null>;
   clippingOverlayRef: React.RefObject<HTMLCanvasElement | null>;
+  perspectiveOverlayRef: React.RefObject<HTMLCanvasElement | null>;
   maskOverlayRef: React.RefObject<HTMLCanvasElement | null>;
   spotOverlayRef: React.RefObject<HTMLCanvasElement | null>;
+  lensBlurOverlayRef: React.RefObject<HTMLCanvasElement | null>;
+  retouchOverlayRef: React.RefObject<HTMLCanvasElement | null>;
   textOverlayRef: React.RefObject<HTMLCanvasElement | null>;
   wbPickerOverlayRef: React.RefObject<HTMLDivElement | null>;
   wbLoupeRef: React.RefObject<HTMLCanvasElement | null>;
@@ -92,16 +107,26 @@ interface EditorViewProps {
   onToggleMaximize: () => void;
   onToggleLeftPanel: () => void;
   onToggleRightPanel: () => void;
+  onResizeLeftPanelWidth: (width: number) => void;
+  onResizeRightPanelWidth: (width: number) => void;
   onChangePhoneSheetState: (next: PhoneSheetState) => void;
+  onToggleFloatingMiniBar: () => void;
   onRatePhoto: (star: number) => void;
   onSelectAlbum: (albumId: string | null) => void;
   onSelectPhotoFromLeftPanel: (photo: PhotoRecord) => void;
   onToggleMenu: () => void;
   onCopyEdits: () => void;
   onPasteEdits: () => void;
+  onOpenPhotoInfo: () => void;
   onImportNewPhoto: () => void;
   onOpenSettings: () => void;
+  onOpenLanguage: () => void;
+  onOpenBackupRestore: () => void;
+  onOpenGoogleAccount: () => void;
+  onBatchExport: () => void;
   onOpenTutorial: () => void;
+  onOpenShortcuts: () => void;
+  onAutoEnhance: () => void;
   onExport: () => void;
   onCancelWbEyedropper: () => void;
   onToggleZoomPopover: () => void;
@@ -120,15 +145,27 @@ interface EditorViewProps {
   onSpotPointerDown: (e: React.PointerEvent<HTMLCanvasElement>) => void;
   onSpotPointerMove: (e: React.PointerEvent<HTMLCanvasElement>) => void;
   onSpotPointerUp: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onLensBlurPointerDown: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onLensBlurPointerMove: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onLensBlurPointerUp: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onLensBlurPointerLeave: () => void;
+  onRetouchPointerDown: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onRetouchPointerMove: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onRetouchPointerUp: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onRetouchPointerLeave: () => void;
   onTextPointerDown: (e: React.PointerEvent<HTMLCanvasElement>) => void;
   onTextPointerMove: (e: React.PointerEvent<HTMLCanvasElement>) => void;
   onTextPointerUp: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onPerspectivePointerDown: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onPerspectivePointerMove: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onPerspectivePointerUp: (e: React.PointerEvent<HTMLCanvasElement>) => void;
   onWbPointerDown: (e: React.PointerEvent<HTMLDivElement>) => void;
   onWbPointerMove: (e: React.PointerEvent<HTMLDivElement>) => void;
   onWbPointerUp: (e: React.PointerEvent<HTMLDivElement>) => void;
   onWbPointerCancel: (e: React.PointerEvent<HTMLDivElement>) => void;
   onCompareStart: () => void;
   onCompareEnd: () => void;
+  onToggleCompare: () => void;
   onToggleShowOriginal: () => void;
   onResetAll: () => void;
   onToggleHistogramCollapse: () => void;
@@ -152,8 +189,12 @@ interface EditorViewProps {
 export const EditorView: React.FC<EditorViewProps> = ({
   visible,
   viewportTier,
+  isTouchDevice,
+  isPhoneLandscape,
   hasPhoto,
   hasEdits,
+  photoName,
+  syncStatusLabel,
   canUndo,
   canRedo,
   hasCopiedEdits,
@@ -161,10 +202,17 @@ export const EditorView: React.FC<EditorViewProps> = ({
   isMaximized,
   leftPanelOpen,
   rightPanelOpen,
+  leftPanelWidth,
+  rightPanelWidth,
   phoneSheetState,
+  preferredOpenSheetState,
   phonePanelHidden,
+  floatingMiniBarOpen,
+  language,
+  cloudConnected,
   isComparingOriginal,
   isShowingOriginalImg,
+  isHoldingBeforeRetouch,
   originalFileUrl,
   rawPreviewOnly,
   rawProgressVisible,
@@ -182,7 +230,6 @@ export const EditorView: React.FC<EditorViewProps> = ({
   hasPendingForTab,
   tutorialLeftSection,
   tutorialRightSection,
-  tutorialTabletMode,
   activePhotoRating,
   activePhotoId,
   albums,
@@ -210,8 +257,11 @@ export const EditorView: React.FC<EditorViewProps> = ({
   cropBoxRef,
   geometryOverlayRef,
   clippingOverlayRef,
+  perspectiveOverlayRef,
   maskOverlayRef,
   spotOverlayRef,
+  lensBlurOverlayRef,
+  retouchOverlayRef,
   textOverlayRef,
   wbPickerOverlayRef,
   wbLoupeRef,
@@ -222,16 +272,26 @@ export const EditorView: React.FC<EditorViewProps> = ({
   onToggleMaximize,
   onToggleLeftPanel,
   onToggleRightPanel,
+  onResizeLeftPanelWidth,
+  onResizeRightPanelWidth,
   onChangePhoneSheetState,
+  onToggleFloatingMiniBar,
   onRatePhoto,
   onSelectAlbum,
   onSelectPhotoFromLeftPanel,
   onToggleMenu,
   onCopyEdits,
   onPasteEdits,
+  onOpenPhotoInfo,
   onImportNewPhoto,
   onOpenSettings,
+  onOpenLanguage,
+  onOpenBackupRestore,
+  onOpenGoogleAccount,
+  onBatchExport,
   onOpenTutorial,
+  onOpenShortcuts,
+  onAutoEnhance,
   onExport,
   onCancelWbEyedropper,
   onToggleZoomPopover,
@@ -250,15 +310,27 @@ export const EditorView: React.FC<EditorViewProps> = ({
   onSpotPointerDown,
   onSpotPointerMove,
   onSpotPointerUp,
+  onLensBlurPointerDown,
+  onLensBlurPointerMove,
+  onLensBlurPointerUp,
+  onLensBlurPointerLeave,
+  onRetouchPointerDown,
+  onRetouchPointerMove,
+  onRetouchPointerUp,
+  onRetouchPointerLeave,
   onTextPointerDown,
   onTextPointerMove,
   onTextPointerUp,
+  onPerspectivePointerDown,
+  onPerspectivePointerMove,
+  onPerspectivePointerUp,
   onWbPointerDown,
   onWbPointerMove,
   onWbPointerUp,
   onWbPointerCancel,
   onCompareStart,
   onCompareEnd,
+  onToggleCompare,
   onToggleShowOriginal,
   onResetAll,
   onToggleHistogramCollapse,
@@ -279,8 +351,7 @@ export const EditorView: React.FC<EditorViewProps> = ({
   children,
 }) => {
   const isPhone = viewportTier === 'phone';
-  const isTablet = viewportTier === 'tablet';
-  const isDesktop = viewportTier === 'desktop';
+  const isTabletOrDesktop = viewportTier === 'tablet' || viewportTier === 'desktop';
 
   // Floating Apply/Cancel over the photo when the bottom sheet is minimized while a pending tool is active
   const floatingPendingTool =
@@ -290,6 +361,8 @@ export const EditorView: React.FC<EditorViewProps> = ({
     'app-shell',
     'editor-app-shell',
     `is-tier-${viewportTier}`,
+    isTouchDevice ? 'is-touch-device' : '',
+    isPhone && isPhoneLandscape ? 'is-phone-landscape' : '',
     isMaximized ? 'is-maximized' : '',
     visible ? '' : 'is-hidden',
   ]
@@ -300,11 +373,18 @@ export const EditorView: React.FC<EditorViewProps> = ({
     <div className={shellClasses} id="editor-view">
       <EditorTopBar
         hasPhoto={hasPhoto}
+        hasEdits={hasEdits}
+        photoName={photoName}
+        syncStatusLabel={syncStatusLabel}
         canUndo={canUndo}
         canRedo={canRedo}
         hasCopiedEdits={hasCopiedEdits}
+        isComparingOriginal={isComparingOriginal}
+        isShowingOriginalImg={isShowingOriginalImg}
         menuOpen={menuOpen}
         isMaximized={isMaximized}
+        language={language}
+        cloudConnected={cloudConnected}
         onBackToLibrary={onBackToLibrary}
         onUndo={onUndo}
         onRedo={onRedo}
@@ -312,17 +392,29 @@ export const EditorView: React.FC<EditorViewProps> = ({
         onToggleMenu={onToggleMenu}
         onCopyEdits={onCopyEdits}
         onPasteEdits={onPasteEdits}
+        onOpenPhotoInfo={onOpenPhotoInfo}
         onImportNewPhoto={onImportNewPhoto}
         onOpenSettings={onOpenSettings}
+        onOpenLanguage={onOpenLanguage}
+        onOpenBackupRestore={onOpenBackupRestore}
+        onOpenGoogleAccount={onOpenGoogleAccount}
+        onBatchExport={onBatchExport}
         onOpenTutorial={onOpenTutorial}
+        onOpenShortcuts={onOpenShortcuts}
+        onToggleCompare={onToggleCompare}
+        onToggleShowOriginal={onToggleShowOriginal}
+        onResetAll={onResetAll}
+        onAutoEnhance={onAutoEnhance}
         onExport={onExport}
       />
 
       <div className="editor-workspace">
-        {isDesktop && !isMaximized && (
+        {isTabletOrDesktop && !isMaximized && (
           <DesktopLeftPanel
             open={leftPanelOpen}
+            panelWidth={leftPanelWidth}
             onToggleOpen={onToggleLeftPanel}
+            onResizeWidth={onResizeLeftPanelWidth}
             albums={albums}
             allPhotos={allPhotos}
             filteredPhotos={filteredPhotos}
@@ -339,6 +431,34 @@ export const EditorView: React.FC<EditorViewProps> = ({
         )}
 
         <div className="editor-center-column">
+          {isTabletOrDesktop && (
+            <PreviewBottomBar
+              hasPhoto={hasPhoto}
+              hasEdits={hasEdits}
+              rating={activePhotoRating}
+              dimensionsLabel={dimensionsLabel}
+              autosaveVisible={autosaveVisible}
+              isComparingOriginal={isComparingOriginal}
+              isShowingOriginalImg={isShowingOriginalImg}
+              isMaximized={isMaximized}
+              zoomControlVisible={zoomControlVisible}
+              zoomMode={zoomMode}
+              zoomPct={zoomPct}
+              zoomIndicatorLabel={zoomIndicatorLabel}
+              zoomPopoverOpen={zoomPopoverOpen}
+              onRatePhoto={onRatePhoto}
+              onToggleZoomPopover={onToggleZoomPopover}
+              onZoomSliderChange={onZoomSliderChange}
+              onApplyCustomZoomPct={onApplyCustomZoomPct}
+              onSelectZoomPreset={onSelectZoomPreset}
+              onCompareStart={onCompareStart}
+              onCompareEnd={onCompareEnd}
+              onToggleShowOriginal={onToggleShowOriginal}
+              onResetAll={onResetAll}
+              onToggleMaximize={onToggleMaximize}
+            />
+          )}
+
           <EditorStage
             stageRef={stageRef}
             canvasWrapperRef={canvasWrapperRef}
@@ -350,14 +470,18 @@ export const EditorView: React.FC<EditorViewProps> = ({
             cropBoxRef={cropBoxRef}
             geometryOverlayRef={geometryOverlayRef}
             clippingOverlayRef={clippingOverlayRef}
+            perspectiveOverlayRef={perspectiveOverlayRef}
             maskOverlayRef={maskOverlayRef}
             spotOverlayRef={spotOverlayRef}
+            lensBlurOverlayRef={lensBlurOverlayRef}
+            retouchOverlayRef={retouchOverlayRef}
             textOverlayRef={textOverlayRef}
             wbPickerOverlayRef={wbPickerOverlayRef}
             wbLoupeRef={wbLoupeRef}
             hasPhoto={hasPhoto}
             isComparingOriginal={isComparingOriginal}
             isShowingOriginalImg={isShowingOriginalImg}
+            isHoldingBeforeRetouch={isHoldingBeforeRetouch}
             isMaximized={isMaximized}
             geometryAngleDeg={geometryAngleDeg}
             floatingPendingTool={floatingPendingTool}
@@ -367,6 +491,29 @@ export const EditorView: React.FC<EditorViewProps> = ({
             rawProgressText={rawProgressText}
             rawProgressPct={rawProgressPct}
             isWbEyedropperActive={isWbEyedropperActive}
+            phoneFloatingToolbar={
+              isPhone && !phonePanelHidden ? (
+                <PhoneFloatingMiniToolbar
+                  hasPhoto={hasPhoto}
+                  open={floatingMiniBarOpen}
+                  rating={activePhotoRating}
+                  isComparingOriginal={isComparingOriginal}
+                  zoomControlVisible={zoomControlVisible}
+                  zoomMode={zoomMode}
+                  zoomPct={zoomPct}
+                  zoomIndicatorLabel={zoomIndicatorLabel}
+                  zoomPopoverOpen={zoomPopoverOpen}
+                  onToggleOpen={onToggleFloatingMiniBar}
+                  onRatePhoto={onRatePhoto}
+                  onToggleZoomPopover={onToggleZoomPopover}
+                  onZoomSliderChange={onZoomSliderChange}
+                  onApplyCustomZoomPct={onApplyCustomZoomPct}
+                  onSelectZoomPreset={onSelectZoomPreset}
+                  onCompareStart={onCompareStart}
+                  onCompareEnd={onCompareEnd}
+                />
+              ) : undefined
+            }
             onCancelWbEyedropper={onCancelWbEyedropper}
             onToggleMaximize={onToggleMaximize}
             onApplyFloatingPendingTool={onApplyTool}
@@ -383,46 +530,60 @@ export const EditorView: React.FC<EditorViewProps> = ({
             onSpotPointerDown={onSpotPointerDown}
             onSpotPointerMove={onSpotPointerMove}
             onSpotPointerUp={onSpotPointerUp}
+            onLensBlurPointerDown={onLensBlurPointerDown}
+            onLensBlurPointerMove={onLensBlurPointerMove}
+            onLensBlurPointerUp={onLensBlurPointerUp}
+            onLensBlurPointerLeave={onLensBlurPointerLeave}
+            onRetouchPointerDown={onRetouchPointerDown}
+            onRetouchPointerMove={onRetouchPointerMove}
+            onRetouchPointerUp={onRetouchPointerUp}
+            onRetouchPointerLeave={onRetouchPointerLeave}
             onTextPointerDown={onTextPointerDown}
             onTextPointerMove={onTextPointerMove}
             onTextPointerUp={onTextPointerUp}
+            onPerspectivePointerDown={onPerspectivePointerDown}
+            onPerspectivePointerMove={onPerspectivePointerMove}
+            onPerspectivePointerUp={onPerspectivePointerUp}
             onWbPointerDown={onWbPointerDown}
             onWbPointerMove={onWbPointerMove}
             onWbPointerUp={onWbPointerUp}
             onWbPointerCancel={onWbPointerCancel}
           />
 
-          <PreviewBottomBar
-            hasPhoto={hasPhoto}
-            hasEdits={hasEdits}
-            rating={activePhotoRating}
-            dimensionsLabel={dimensionsLabel}
-            autosaveVisible={autosaveVisible}
-            isComparingOriginal={isComparingOriginal}
-            isShowingOriginalImg={isShowingOriginalImg}
-            isMaximized={isMaximized || (isPhone && phonePanelHidden)}
-            zoomControlVisible={zoomControlVisible}
-            zoomMode={zoomMode}
-            zoomPct={zoomPct}
-            zoomIndicatorLabel={zoomIndicatorLabel}
-            zoomPopoverOpen={zoomPopoverOpen}
-            onRatePhoto={onRatePhoto}
-            onToggleZoomPopover={onToggleZoomPopover}
-            onZoomSliderChange={onZoomSliderChange}
-            onApplyCustomZoomPct={onApplyCustomZoomPct}
-            onSelectZoomPreset={onSelectZoomPreset}
-            onCompareStart={onCompareStart}
-            onCompareEnd={onCompareEnd}
-            onToggleShowOriginal={onToggleShowOriginal}
-            onResetAll={onResetAll}
-            onToggleMaximize={onToggleMaximize}
-          />
+          {isPhone && isPhoneLandscape && !isMaximized && (
+            <ControlDeck
+              hasPhoto={hasPhoto}
+              activeTab={activeTab}
+              lastUsedTool={lastUsedTool}
+              sheetState={phoneSheetState}
+              preferredOpenSheetState={preferredOpenSheetState}
+              panelHidden={phonePanelHidden}
+              isPhoneLandscape={true}
+              language={language}
+              histogramCollapsed={histogramCollapsed}
+              histogramCanvasRef={histogramCanvasRef}
+              hasShadowClipping={hasShadowClipping}
+              hasHighlightClipping={hasHighlightClipping}
+              showShadowClipping={showShadowClipping}
+              showHighlightClipping={showHighlightClipping}
+              hasPendingForTab={hasPendingForTab}
+              onChangeSheetState={onChangePhoneSheetState}
+              onToggleHistogramCollapse={onToggleHistogramCollapse}
+              onToggleShadowClipping={onToggleShadowClipping}
+              onToggleHighlightClipping={onToggleHighlightClipping}
+              onSelectTab={onSelectTab}
+              onApplyTool={onApplyTool}
+              onCancelPendingTool={onCancelPendingTool}
+            >
+              {children}
+            </ControlDeck>
+          )}
         </div>
 
-        {(isDesktop || isTablet) && !isMaximized && (
+        {isTabletOrDesktop && !isMaximized && (
           <DesktopRightPanel
             open={rightPanelOpen}
-            isTabletOnly={isTablet}
+            panelWidth={rightPanelWidth}
             focusedDesktopTool={focusedDesktopTool}
             openSections={desktopOpenSections}
             activeOverlayTool={activeOverlayTool}
@@ -445,12 +606,8 @@ export const EditorView: React.FC<EditorViewProps> = ({
               />
             }
             sections={desktopToolSections}
-            tabletExtraPanels={{
-              presets: presetsPanelNode,
-              snapshots: snapshotsPanelNode,
-              history: historyPanelNode,
-            }}
             onToggleOpen={onToggleRightPanel}
+            onResizeWidth={onResizeRightPanelWidth}
             onResetAll={onResetAll}
             onToggleSection={onToggleDesktopSection}
             onFocusAndOpenSection={onFocusDesktopSection}
@@ -458,18 +615,20 @@ export const EditorView: React.FC<EditorViewProps> = ({
             onApplySection={onApplyDesktopSection}
             onCancelSection={onCancelDesktopSection}
             tutorialFocusSectionKey={tutorialRightSection}
-            tutorialTabletMode={tutorialTabletMode}
           />
         )}
       </div>
 
-      {isPhone && !isMaximized && (
+      {isPhone && !isPhoneLandscape && !isMaximized && (
         <ControlDeck
           hasPhoto={hasPhoto}
           activeTab={activeTab}
           lastUsedTool={lastUsedTool}
           sheetState={phoneSheetState}
+          preferredOpenSheetState={preferredOpenSheetState}
           panelHidden={phonePanelHidden}
+          isPhoneLandscape={false}
+          language={language}
           histogramCollapsed={histogramCollapsed}
           histogramCanvasRef={histogramCanvasRef}
           hasShadowClipping={hasShadowClipping}

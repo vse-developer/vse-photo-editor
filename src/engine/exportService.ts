@@ -14,6 +14,8 @@ import {
 } from './editState';
 import { ensureBundledFontsLoaded } from './textFonts';
 import { drawTextLayersOnFramedCanvas } from './textRenderer';
+import { processLensBlurIfEnabled } from './lensBlur';
+import { ensureRetouchReadyForExport, processRetouchIfEnabled } from './retouch';
 import type { EditState, ExportFormat, PhotoRecord } from '../types/editor';
 import type { VseAdjustmentEngineInstance } from './shaderEngine.d';
 
@@ -226,6 +228,27 @@ export async function renderRecordToExportBlob(options: {
       editState,
       { detailRadiusScale }
     );
+    await ensureRetouchReadyForExport(
+      adjustedCanvas,
+      engineW,
+      engineH,
+      editState.retouch,
+      record.id
+    );
+    const retouchedCanvas = processRetouchIfEnabled(
+      adjustedCanvas,
+      engineW,
+      engineH,
+      editState.retouch,
+      { cacheKey: record.id, detailRadiusScale, fastPreview: false }
+    );
+    const exportAdjusted = processLensBlurIfEnabled(
+      retouchedCanvas,
+      engineW,
+      engineH,
+      editState.lensBlur,
+      { detailRadiusScale, fastPreview: false }
+    );
 
     const exportCanvas = document.createElement('canvas');
     const exportCtx = exportCanvas.getContext('2d');
@@ -235,7 +258,7 @@ export async function renderRecordToExportBlob(options: {
 
     try {
       renderTransformedFrame(
-        adjustedCanvas,
+        exportAdjusted,
         engineW,
         engineH,
         exportCanvas,

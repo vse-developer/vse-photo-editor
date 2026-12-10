@@ -1,6 +1,7 @@
 import { curveUtils, maskUtils, spotUtils } from './index';
 import { getTextFontDef, MAX_TEXT_LAYERS } from './textFonts';
 import type {
+  AiMask,
   AppSettings,
   CopiedEditsPayload,
   CopyGroupKey,
@@ -13,8 +14,17 @@ import type {
   HslColorKey,
   HslPropKey,
   HslState,
+  LensBlurBokehShape,
+  LensBlurFocusType,
+  LensBlurState,
+  LensBlurStyle,
   MaskItem,
   PendingToolKey,
+  PerspectiveGuideLine,
+  PerspectiveState,
+  PerspectiveUprightMode,
+  RetouchSliders,
+  RetouchState,
   SpotItem,
   TextAlign,
   TextLayer,
@@ -171,6 +181,8 @@ export const COPY_EDIT_GROUPS: { key: CopyGroupKey; label: string; defaultChecke
   { key: 'crop', label: 'Crop and Rotation', defaultChecked: false },
   { key: 'masks', label: 'Masks', defaultChecked: false },
   { key: 'spots', label: 'Spots', defaultChecked: false },
+  { key: 'lensBlur', label: 'Lens Blur', defaultChecked: false },
+  { key: 'retouch', label: 'Retouch', defaultChecked: false },
 ];
 
 export const LIGHT_KEYS = [
@@ -240,6 +252,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   backupSaveMethod: 'ask',
   cloudBackupOriginals: false,
   cloudWifiOnly: true,
+  autoTagPhotos: true,
+  language: 'en',
 };
 
 export function generateId(prefix = 'id'): string {
@@ -406,6 +420,487 @@ export function sanitizeCrop(savedCrop?: Partial<CropState> | null): CropState {
   return def;
 }
 
+export const PERSPECTIVE_UPRIGHT_MODES = new Set<PerspectiveUprightMode>([
+  'off',
+  'auto',
+  'level',
+  'vertical',
+  'full',
+  'guided',
+]);
+
+export function createDefaultPerspective(): PerspectiveState {
+  return {
+    vertical: 0,
+    horizontal: 0,
+    rotate: 0,
+    aspect: 0,
+    scale: 100,
+    offsetX: 0,
+    offsetY: 0,
+    constrainCrop: false,
+    uprightMode: 'off',
+    guidedLines: [],
+  };
+}
+
+export function sanitizePerspectiveGuideLines(
+  lines?: PerspectiveGuideLine[] | null
+): PerspectiveGuideLine[] {
+  if (!Array.isArray(lines)) return [];
+  const out: PerspectiveGuideLine[] = [];
+  for (let i = 0; i < lines.length && out.length < 4; i += 1) {
+    const ln = lines[i];
+    if (!ln || typeof ln !== 'object') continue;
+    const x1 = Number(ln.x1);
+    const y1 = Number(ln.y1);
+    const x2 = Number(ln.x2);
+    const y2 = Number(ln.y2);
+    if (!Number.isFinite(x1) || !Number.isFinite(y1) || !Number.isFinite(x2) || !Number.isFinite(y2)) {
+      continue;
+    }
+    out.push({
+      id: typeof ln.id === 'string' && ln.id.trim() ? ln.id : generateId('guide'),
+      x1: Math.max(-0.25, Math.min(1.25, x1)),
+      y1: Math.max(-0.25, Math.min(1.25, y1)),
+      x2: Math.max(-0.25, Math.min(1.25, x2)),
+      y2: Math.max(-0.25, Math.min(1.25, y2)),
+    });
+  }
+  return out;
+}
+
+export function sanitizePerspective(saved?: Partial<PerspectiveState> | null): PerspectiveState {
+  const def = createDefaultPerspective();
+  if (!saved || typeof saved !== 'object') return def;
+  def.vertical = clampFinite(saved.vertical, -100, 100, 0);
+  def.horizontal = clampFinite(saved.horizontal, -100, 100, 0);
+  def.rotate = clampFinite(saved.rotate, -45, 45, 0);
+  def.aspect = clampFinite(saved.aspect, -100, 100, 0);
+  def.scale = clampFinite(saved.scale, 50, 150, 100);
+  def.offsetX = clampFinite(saved.offsetX, -100, 100, 0);
+  def.offsetY = clampFinite(saved.offsetY, -100, 100, 0);
+  def.constrainCrop = Boolean(saved.constrainCrop);
+  def.uprightMode =
+    typeof saved.uprightMode === 'string' &&
+    PERSPECTIVE_UPRIGHT_MODES.has(saved.uprightMode as PerspectiveUprightMode)
+      ? (saved.uprightMode as PerspectiveUprightMode)
+      : 'off';
+  def.guidedLines = sanitizePerspectiveGuideLines(saved.guidedLines);
+  return def;
+}
+
+export function clonePerspectiveState(saved?: Partial<PerspectiveState> | null): PerspectiveState {
+  return sanitizePerspective(saved);
+}
+
+export function isPerspectiveIdentity(p?: Partial<PerspectiveState> | null): boolean {
+  const s = sanitizePerspective(p);
+  return (
+    Math.abs(s.vertical) <= 1e-4 &&
+    Math.abs(s.horizontal) <= 1e-4 &&
+    Math.abs(s.rotate) <= 1e-4 &&
+    Math.abs(s.aspect) <= 1e-4 &&
+    Math.abs(s.scale - 100) <= 1e-4 &&
+    Math.abs(s.offsetX) <= 1e-4 &&
+    Math.abs(s.offsetY) <= 1e-4 &&
+    !s.constrainCrop &&
+    s.guidedLines.length === 0
+  );
+}
+
+export function arePerspectivesEqual(
+  a?: Partial<PerspectiveState> | null,
+  b?: Partial<PerspectiveState> | null
+): boolean {
+  const pa = sanitizePerspective(a);
+  const pb = sanitizePerspective(b);
+  if (
+    Math.abs(pa.vertical - pb.vertical) > 1e-3 ||
+    Math.abs(pa.horizontal - pb.horizontal) > 1e-3 ||
+    Math.abs(pa.rotate - pb.rotate) > 1e-3 ||
+    Math.abs(pa.aspect - pb.aspect) > 1e-3 ||
+    Math.abs(pa.scale - pb.scale) > 1e-3 ||
+    Math.abs(pa.offsetX - pb.offsetX) > 1e-3 ||
+    Math.abs(pa.offsetY - pb.offsetY) > 1e-3 ||
+    Boolean(pa.constrainCrop) !== Boolean(pb.constrainCrop) ||
+    pa.uprightMode !== pb.uprightMode ||
+    pa.guidedLines.length !== pb.guidedLines.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < pa.guidedLines.length; i += 1) {
+    const la = pa.guidedLines[i];
+    const lb = pb.guidedLines[i];
+    if (
+      la.id !== lb.id ||
+      Math.abs(la.x1 - lb.x1) > 1e-4 ||
+      Math.abs(la.y1 - lb.y1) > 1e-4 ||
+      Math.abs(la.x2 - lb.x2) > 1e-4 ||
+      Math.abs(la.y2 - lb.y2) > 1e-4
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export const LENS_BLUR_MASK_DIM = 256;
+
+const LENS_BLUR_FOCUS_TYPES = new Set<LensBlurFocusType>(['radial', 'linear', 'brush']);
+const LENS_BLUR_STYLES = new Set<LensBlurStyle>(['gaussian', 'bokeh']);
+const LENS_BLUR_SHAPES = new Set<LensBlurBokehShape>(['circle', 'hexagon', 'heart', 'star']);
+
+export function createDefaultLensBlurState(): LensBlurState {
+  return {
+    enabled: false,
+    focusType: 'radial',
+    blurAmount: 50,
+    style: 'bokeh',
+    bokehShape: 'circle',
+    highlightBoost: 25,
+    bokehBrightness: 50,
+    bokehSize: 50,
+    depthHint: 20,
+    invert: false,
+    radialCx: 0.5,
+    radialCy: 0.5,
+    radialRx: 0.28,
+    radialRy: 0.28,
+    radialAngle: 0,
+    radialFeather: 50,
+    linearX1: 0.5,
+    linearY1: 0.36,
+    linearX2: 0.5,
+    linearY2: 0.64,
+    linearFeather: 50,
+    brushSize: 35,
+    brushFeather: 50,
+    brushWidth: LENS_BLUR_MASK_DIM,
+    brushHeight: LENS_BLUR_MASK_DIM,
+    brushVersion: 0,
+    brushData: new Uint8Array(0),
+  };
+}
+
+function restoreUint8MaskData(raw: unknown, expectedLen: number): Uint8Array {
+  if (!raw || expectedLen <= 0) return new Uint8Array(0);
+  if (raw instanceof Uint8Array) {
+    return raw.length === expectedLen ? new Uint8Array(raw) : raw.length === 0 ? new Uint8Array(0) : new Uint8Array(expectedLen);
+  }
+  if (ArrayBuffer.isView(raw)) {
+    const view = raw as unknown as ArrayLike<number>;
+    if (view.length === 0) return new Uint8Array(0);
+    if (view.length === expectedLen) {
+      const copy = new Uint8Array(expectedLen);
+      for (let i = 0; i < expectedLen; i += 1) copy[i] = Number(view[i]) || 0;
+      return copy;
+    }
+  }
+  if (Array.isArray(raw)) {
+    if (raw.length === 0) return new Uint8Array(0);
+    if (raw.length === expectedLen) {
+      return Uint8Array.from(raw.map((v) => Math.max(0, Math.min(255, Math.round(Number(v) || 0)))));
+    }
+  }
+  if (typeof raw === 'object' && 'length' in (raw as Record<string, unknown>)) {
+    const obj = raw as ArrayLike<number>;
+    if (obj.length === expectedLen) {
+      const out = new Uint8Array(expectedLen);
+      for (let i = 0; i < expectedLen; i += 1) {
+        out[i] = Math.max(0, Math.min(255, Math.round(Number(obj[i]) || 0)));
+      }
+      return out;
+    }
+  }
+  return new Uint8Array(0);
+}
+
+export function sanitizeLensBlurState(saved?: Partial<LensBlurState> | null): LensBlurState {
+  const def = createDefaultLensBlurState();
+  if (!saved || typeof saved !== 'object') return def;
+  def.enabled = Boolean(saved.enabled);
+  def.focusType =
+    typeof saved.focusType === 'string' && LENS_BLUR_FOCUS_TYPES.has(saved.focusType as LensBlurFocusType)
+      ? (saved.focusType as LensBlurFocusType)
+      : 'radial';
+  def.blurAmount = clampFinite(saved.blurAmount, 0, 100, 50);
+  def.style =
+    typeof saved.style === 'string' && LENS_BLUR_STYLES.has(saved.style as LensBlurStyle)
+      ? (saved.style as LensBlurStyle)
+      : 'bokeh';
+  def.bokehShape =
+    typeof saved.bokehShape === 'string' && LENS_BLUR_SHAPES.has(saved.bokehShape as LensBlurBokehShape)
+      ? (saved.bokehShape as LensBlurBokehShape)
+      : 'circle';
+  def.highlightBoost = clampFinite(saved.highlightBoost, 0, 100, 25);
+  def.bokehBrightness = clampFinite(saved.bokehBrightness, 0, 100, 50);
+  def.bokehSize = clampFinite(saved.bokehSize, 0, 100, 50);
+  def.depthHint = clampFinite(saved.depthHint, 0, 100, 20);
+  def.invert = Boolean(saved.invert);
+
+  def.radialCx = clampFinite(saved.radialCx, -0.5, 1.5, 0.5);
+  def.radialCy = clampFinite(saved.radialCy, -0.5, 1.5, 0.5);
+  def.radialRx = clampFinite(saved.radialRx, 0.03, 1.5, 0.28);
+  def.radialRy = clampFinite(saved.radialRy, 0.03, 1.5, 0.28);
+  def.radialAngle = Number.isFinite(Number(saved.radialAngle)) ? Number(saved.radialAngle) : 0;
+  def.radialFeather = clampFinite(saved.radialFeather, 0, 100, 50);
+
+  def.linearX1 = clampFinite(saved.linearX1, -0.5, 1.5, 0.5);
+  def.linearY1 = clampFinite(saved.linearY1, -0.5, 1.5, 0.36);
+  def.linearX2 = clampFinite(saved.linearX2, -0.5, 1.5, 0.5);
+  def.linearY2 = clampFinite(saved.linearY2, -0.5, 1.5, 0.64);
+  def.linearFeather = clampFinite(saved.linearFeather, 0, 100, 50);
+
+  def.brushSize = clampFinite(saved.brushSize, 5, 100, 35);
+  def.brushFeather = clampFinite(saved.brushFeather, 0, 100, 50);
+  def.brushWidth = Math.max(
+    16,
+    Math.min(1024, Math.round(clampFinite(saved.brushWidth, 16, 1024, LENS_BLUR_MASK_DIM)))
+  );
+  def.brushHeight = Math.max(
+    16,
+    Math.min(1024, Math.round(clampFinite(saved.brushHeight, 16, 1024, LENS_BLUR_MASK_DIM)))
+  );
+  def.brushVersion = Math.max(0, Math.round(clampFinite(saved.brushVersion, 0, 1e9, 0)));
+  def.brushData = restoreUint8MaskData(saved.brushData, def.brushWidth * def.brushHeight);
+  return def;
+}
+
+export function cloneLensBlurState(saved?: Partial<LensBlurState> | null): LensBlurState {
+  return sanitizeLensBlurState(saved);
+}
+
+export function serializeLensBlurForJson(
+  saved?: Partial<LensBlurState> | null
+): Record<string, unknown> {
+  const lb = sanitizeLensBlurState(saved);
+  const hasPaintedBrush =
+    lb.brushData instanceof Uint8Array && lb.brushData.some((v) => v > 0);
+  return {
+    ...lb,
+    brushData: hasPaintedBrush ? Array.from(lb.brushData) : [],
+  };
+}
+
+export function isLensBlurActive(lb?: Partial<LensBlurState> | null): boolean {
+  if (!lb || typeof lb !== 'object') return false;
+  return Boolean(lb.enabled) && clampFinite(lb.blurAmount, 0, 100, 0) > 0.01;
+}
+
+export function areLensBlurStatesEqual(
+  a?: Partial<LensBlurState> | null,
+  b?: Partial<LensBlurState> | null
+): boolean {
+  const la = sanitizeLensBlurState(a);
+  const lb = sanitizeLensBlurState(b);
+  if (
+    la.enabled !== lb.enabled ||
+    la.focusType !== lb.focusType ||
+    Math.abs(la.blurAmount - lb.blurAmount) > 1e-3 ||
+    la.style !== lb.style ||
+    la.bokehShape !== lb.bokehShape ||
+    Math.abs(la.highlightBoost - lb.highlightBoost) > 1e-3 ||
+    Math.abs(la.bokehBrightness - lb.bokehBrightness) > 1e-3 ||
+    Math.abs(la.bokehSize - lb.bokehSize) > 1e-3 ||
+    Math.abs(la.depthHint - lb.depthHint) > 1e-3 ||
+    la.invert !== lb.invert ||
+    Math.abs(la.radialCx - lb.radialCx) > 1e-4 ||
+    Math.abs(la.radialCy - lb.radialCy) > 1e-4 ||
+    Math.abs(la.radialRx - lb.radialRx) > 1e-4 ||
+    Math.abs(la.radialRy - lb.radialRy) > 1e-4 ||
+    Math.abs(la.radialAngle - lb.radialAngle) > 1e-4 ||
+    Math.abs(la.radialFeather - lb.radialFeather) > 1e-3 ||
+    Math.abs(la.linearX1 - lb.linearX1) > 1e-4 ||
+    Math.abs(la.linearY1 - lb.linearY1) > 1e-4 ||
+    Math.abs(la.linearX2 - lb.linearX2) > 1e-4 ||
+    Math.abs(la.linearY2 - lb.linearY2) > 1e-4 ||
+    Math.abs(la.linearFeather - lb.linearFeather) > 1e-3 ||
+    Math.abs(la.brushSize - lb.brushSize) > 1e-3 ||
+    Math.abs(la.brushFeather - lb.brushFeather) > 1e-3 ||
+    la.brushWidth !== lb.brushWidth ||
+    la.brushHeight !== lb.brushHeight
+  ) {
+    return false;
+  }
+  if (la.brushData.length !== lb.brushData.length) return false;
+  for (let i = 0; i < la.brushData.length; i += 1) {
+    if (la.brushData[i] !== lb.brushData[i]) return false;
+  }
+  return true;
+}
+
+export const RETOUCH_MASK_DIM = 256;
+export const DEFAULT_LIP_COLOR_HEX = '#C84B5A';
+
+export const RETOUCH_SLIDER_KEYS = [
+  'skinSmoothing',
+  'skinToneEven',
+  'darkCircles',
+  'eyeBrighten',
+  'eyeSharpen',
+  'teethWhiten',
+  'lipColor',
+  'faceLight',
+  'faceSlim',
+] as const;
+
+export function createDefaultRetouchSliders(): RetouchSliders {
+  return {
+    skinSmoothing: 0,
+    skinToneEven: 0,
+    darkCircles: 0,
+    eyeBrighten: 0,
+    eyeSharpen: 0,
+    teethWhiten: 0,
+    lipColor: 0,
+    lipColorHex: DEFAULT_LIP_COLOR_HEX,
+    faceLight: 0,
+    faceSlim: 0,
+  };
+}
+
+export function sanitizeRetouchSliders(
+  saved?: Partial<RetouchSliders> | null
+): RetouchSliders {
+  const def = createDefaultRetouchSliders();
+  if (!saved || typeof saved !== 'object') return def;
+  RETOUCH_SLIDER_KEYS.forEach((k) => {
+    def[k] = Math.round(clampFinite(saved[k], 0, 100, 0));
+  });
+  def.lipColorHex = sanitizeHexColor(saved.lipColorHex, DEFAULT_LIP_COLOR_HEX);
+  return def;
+}
+
+export function isRetouchSlidersActive(sliders?: Partial<RetouchSliders> | null): boolean {
+  if (!sliders || typeof sliders !== 'object') return false;
+  return RETOUCH_SLIDER_KEYS.some((k) => Number(sliders[k] || 0) > 0.01);
+}
+
+export function areRetouchSlidersEqual(
+  a?: Partial<RetouchSliders> | null,
+  b?: Partial<RetouchSliders> | null
+): boolean {
+  const sa = sanitizeRetouchSliders(a);
+  const sb = sanitizeRetouchSliders(b);
+  for (let i = 0; i < RETOUCH_SLIDER_KEYS.length; i += 1) {
+    const k = RETOUCH_SLIDER_KEYS[i];
+    if (Math.abs(sa[k] - sb[k]) > 1e-3) return false;
+  }
+  return sa.lipColorHex === sb.lipColorHex;
+}
+
+export function createDefaultRetouchState(): RetouchState {
+  return {
+    enabled: false,
+    selectedFaceIndex: -1,
+    global: createDefaultRetouchSliders(),
+    perFace: [],
+    manualMode: false,
+    manualSmoothing: 55,
+    manualBrushSize: 36,
+    manualBrushFeather: 55,
+    manualBrushWidth: RETOUCH_MASK_DIM,
+    manualBrushHeight: RETOUCH_MASK_DIM,
+    manualBrushVersion: 0,
+    manualBrushData: new Uint8Array(0),
+  };
+}
+
+export function sanitizeRetouchState(saved?: Partial<RetouchState> | null): RetouchState {
+  const def = createDefaultRetouchState();
+  if (!saved || typeof saved !== 'object') return def;
+  def.enabled = Boolean(saved.enabled);
+  const rawIdx = Number(saved.selectedFaceIndex);
+  def.selectedFaceIndex =
+    Number.isFinite(rawIdx) && rawIdx >= -1 ? Math.min(15, Math.round(rawIdx)) : -1;
+  def.global = sanitizeRetouchSliders(saved.global);
+  def.perFace = Array.isArray(saved.perFace)
+    ? saved.perFace.slice(0, 12).map((item) => sanitizeRetouchSliders(item))
+    : [];
+  def.manualMode = Boolean(saved.manualMode);
+  def.manualSmoothing = Math.round(clampFinite(saved.manualSmoothing, 0, 100, 55));
+  def.manualBrushSize = Math.round(clampFinite(saved.manualBrushSize, 5, 100, 36));
+  def.manualBrushFeather = Math.round(clampFinite(saved.manualBrushFeather, 0, 100, 55));
+  def.manualBrushWidth = Math.max(
+    16,
+    Math.min(1024, Math.round(clampFinite(saved.manualBrushWidth, 16, 1024, RETOUCH_MASK_DIM)))
+  );
+  def.manualBrushHeight = Math.max(
+    16,
+    Math.min(1024, Math.round(clampFinite(saved.manualBrushHeight, 16, 1024, RETOUCH_MASK_DIM)))
+  );
+  def.manualBrushVersion = Math.max(0, Math.round(clampFinite(saved.manualBrushVersion, 0, 1e9, 0)));
+  def.manualBrushData = restoreUint8MaskData(
+    saved.manualBrushData,
+    def.manualBrushWidth * def.manualBrushHeight
+  );
+  return def;
+}
+
+export function cloneRetouchState(saved?: Partial<RetouchState> | null): RetouchState {
+  return sanitizeRetouchState(saved);
+}
+
+export function serializeRetouchForJson(
+  saved?: Partial<RetouchState> | null
+): Record<string, unknown> {
+  const rt = sanitizeRetouchState(saved);
+  const hasManualBrush =
+    rt.manualBrushData instanceof Uint8Array && rt.manualBrushData.some((v) => v > 0);
+  return {
+    ...rt,
+    manualBrushData: hasManualBrush ? Array.from(rt.manualBrushData) : [],
+  };
+}
+
+export function isRetouchActive(rt?: Partial<RetouchState> | null): boolean {
+  if (!rt || typeof rt !== 'object' || !rt.enabled) return false;
+  if (isRetouchSlidersActive(rt.global)) return true;
+  if (Array.isArray(rt.perFace) && rt.perFace.some((f) => isRetouchSlidersActive(f))) {
+    return true;
+  }
+  if (
+    rt.manualMode &&
+    Number(rt.manualSmoothing || 0) > 0.01 &&
+    rt.manualBrushData instanceof Uint8Array &&
+    rt.manualBrushData.some((v) => v > 0)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function areRetouchStatesEqual(
+  a?: Partial<RetouchState> | null,
+  b?: Partial<RetouchState> | null
+): boolean {
+  const ra = sanitizeRetouchState(a);
+  const rb = sanitizeRetouchState(b);
+  if (
+    ra.enabled !== rb.enabled ||
+    ra.selectedFaceIndex !== rb.selectedFaceIndex ||
+    ra.manualMode !== rb.manualMode ||
+    Math.abs(ra.manualSmoothing - rb.manualSmoothing) > 1e-3 ||
+    Math.abs(ra.manualBrushSize - rb.manualBrushSize) > 1e-3 ||
+    Math.abs(ra.manualBrushFeather - rb.manualBrushFeather) > 1e-3 ||
+    ra.manualBrushWidth !== rb.manualBrushWidth ||
+    ra.manualBrushHeight !== rb.manualBrushHeight ||
+    !areRetouchSlidersEqual(ra.global, rb.global) ||
+    ra.perFace.length !== rb.perFace.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < ra.perFace.length; i += 1) {
+    if (!areRetouchSlidersEqual(ra.perFace[i], rb.perFace[i])) return false;
+  }
+  if (ra.manualBrushData.length !== rb.manualBrushData.length) return false;
+  for (let i = 0; i < ra.manualBrushData.length; i += 1) {
+    if (ra.manualBrushData[i] !== rb.manualBrushData[i]) return false;
+  }
+  return true;
+}
+
 export function normalizeWbPresetKey(raw: unknown): WbPresetKey {
   return typeof raw === 'string' && WB_PRESET_KEYS.has(raw as WbPresetKey)
     ? (raw as WbPresetKey)
@@ -564,6 +1059,9 @@ export function createDefaultEditState(): EditState {
     crop: createDefaultCrop(),
     rotation: 0,
     straighten: 0,
+    perspective: createDefaultPerspective(),
+    lensBlur: createDefaultLensBlurState(),
+    retouch: createDefaultRetouchState(),
     textLayers: [],
   };
 }
@@ -589,6 +1087,9 @@ export function cloneEditState(state?: Partial<EditState> | null): EditState {
     masks: maskUtils.cloneMasks(safe.masks),
     spots: spotUtils.cloneSpots(safe.spots),
     crop: sanitizeCrop(safe.crop),
+    perspective: clonePerspectiveState(safe.perspective),
+    lensBlur: cloneLensBlurState(safe.lensBlur),
+    retouch: cloneRetouchState(safe.retouch),
     textLayers: cloneTextLayers(safe.textLayers),
   };
 }
@@ -634,6 +1135,9 @@ export function mergeWithDefaultEditState(saved?: Partial<EditState> | null): Ed
     base.straighten = Math.max(-45, Math.min(45, saved.straighten));
   }
   base.crop = sanitizeCrop(saved.crop);
+  base.perspective = sanitizePerspective(saved.perspective);
+  base.lensBlur = sanitizeLensBlurState(saved.lensBlur);
+  base.retouch = sanitizeRetouchState(saved.retouch);
   base.textLayers = cloneTextLayers(saved.textLayers);
   return base;
 }
@@ -675,6 +1179,12 @@ export function extractAdjustmentValues(
   values.grading = cloneGradingState(state.grading);
   values.hsl = cloneHslState(state.hsl);
   values.curve = curveUtils.cloneCurves(state.curve);
+  if (state.lensBlur && isLensBlurActive(state.lensBlur)) {
+    values.lensBlur = cloneLensBlurState(state.lensBlur);
+  }
+  if (state.retouch && isRetouchActive(state.retouch)) {
+    values.retouch = cloneRetouchState(state.retouch);
+  }
   return values;
 }
 
@@ -727,6 +1237,9 @@ export function doesEditStateHaveEdits(state?: Partial<EditState> | null): boole
     Math.abs(crop.width - 1) > 0.001 ||
     Math.abs(crop.height - 1) > 0.001;
 
+  const anyPerspectiveChanged = !isPerspectiveIdentity(target.perspective);
+  const anyLensBlurChanged = isLensBlurActive(target.lensBlur);
+  const anyRetouchChanged = isRetouchActive(target.retouch);
   return (
     anySliderChanged ||
     anyDetailChanged ||
@@ -739,6 +1252,9 @@ export function doesEditStateHaveEdits(state?: Partial<EditState> | null): boole
     anyTextChanged ||
     (target.rotation || 0) !== 0 ||
     Math.abs(target.straighten || 0) > 0.001 ||
+    anyPerspectiveChanged ||
+    anyLensBlurChanged ||
+    anyRetouchChanged ||
     cropChanged
   );
 }
@@ -755,6 +1271,8 @@ export const PENDING_TOOL_KEYS = new Set<PendingToolKey>([
   'geometry',
   'masks',
   'spot',
+  'lensBlur',
+  'retouch',
   'text',
 ]);
 
@@ -796,6 +1314,9 @@ export function areMasksEqual(a?: MaskItem[] | null, b?: MaskItem[] | null): boo
     const x = ma[i];
     const y = mb[i];
     if (!x || !y || x.type !== y.type || x.id !== y.id) return false;
+    if ((x.name || '') !== (y.name || '') || (x.visible !== false) !== (y.visible !== false)) {
+      return false;
+    }
     for (let k = 0; k < maskUtils.MASK_ADJUST_KEYS.length; k += 1) {
       const prop = maskUtils.MASK_ADJUST_KEYS[k] as keyof MaskItem;
       if (((x[prop] as number) || 0) !== ((y[prop] as number) || 0)) return false;
@@ -829,6 +1350,49 @@ export function areMasksEqual(a?: MaskItem[] | null, b?: MaskItem[] | null): boo
       if (!dx || !dy || dx.length !== dy.length) return false;
       for (let j = 0; j < dx.length; j += 1) {
         if (dx[j] !== dy[j]) return false;
+      }
+    } else if (
+      x.type.startsWith('ai_') &&
+      y.type.startsWith('ai_') &&
+      'maskData' in x &&
+      'maskData' in y
+    ) {
+      const ax = x as AiMask;
+      const ay = y as AiMask;
+      if (
+        ax.brushSize !== ay.brushSize ||
+        ax.feather !== ay.feather ||
+        ax.smoothEdges !== ay.smoothEdges ||
+        Boolean(ax.invert) !== Boolean(ay.invert) ||
+        ax.maskWidth !== ay.maskWidth ||
+        ax.maskHeight !== ay.maskHeight ||
+        (ax.personCount ?? 0) !== (ay.personCount ?? 0) ||
+        (ax.personIndex ?? -1) !== (ay.personIndex ?? -1)
+      ) {
+        return false;
+      }
+      const dx = ax.maskData;
+      const dy = ay.maskData;
+      if (!dx || !dy || dx.length !== dy.length) return false;
+      for (let j = 0; j < dx.length; j += 1) {
+        if (dx[j] !== dy[j]) return false;
+      }
+      const bx = ax.baseData;
+      const by = ay.baseData;
+      if (!bx || !by || bx.length !== by.length) return false;
+      for (let j = 0; j < bx.length; j += 1) {
+        if (bx[j] !== by[j]) return false;
+      }
+      const tpx = ax.tapPoints || [];
+      const tpy = ay.tapPoints || [];
+      if (tpx.length !== tpy.length) return false;
+      for (let j = 0; j < tpx.length; j += 1) {
+        if (
+          Math.abs(tpx[j].x - tpy[j].x) > 1e-4 ||
+          Math.abs(tpx[j].y - tpy[j].y) > 1e-4
+        ) {
+          return false;
+        }
       }
     }
   }
@@ -924,6 +1488,9 @@ export function areEditStatesEqual(
   if (!areCurvesEqual(a.curve, b.curve)) return false;
   if (!areMasksEqual(a.masks, b.masks)) return false;
   if (!areSpotsEqual(a.spots, b.spots)) return false;
+  if (!arePerspectivesEqual(a.perspective, b.perspective)) return false;
+  if (!areLensBlurStatesEqual(a.lensBlur, b.lensBlur)) return false;
+  if (!areRetouchStatesEqual(a.retouch, b.retouch)) return false;
   return areTextLayersEqual(a.textLayers, b.textLayers);
 }
 
@@ -1058,6 +1625,9 @@ export function deriveHistoryStepLabel(prev: EditState | null, next: EditState):
     areCurvesEqual(prev.curve, next.curve) &&
     areMasksEqual(prev.masks, next.masks) &&
     areSpotsEqual(prev.spots, next.spots) &&
+    arePerspectivesEqual(prev.perspective, next.perspective) &&
+    areLensBlurStatesEqual(prev.lensBlur, next.lensBlur) &&
+    areRetouchStatesEqual(prev.retouch, next.retouch) &&
     areTextLayersEqual(prev.textLayers, next.textLayers) &&
     prev.rotation === next.rotation &&
     Math.abs((prev.straighten || 0) - (next.straighten || 0)) <= 1e-4
@@ -1121,8 +1691,18 @@ export function deriveHistoryStepLabel(prev: EditState | null, next: EditState):
     const mb = Array.isArray(next.masks) ? next.masks : [];
     if (mb.length > ma.length) {
       const added = mb[mb.length - 1];
-      const kind =
-        added?.type === 'radial' ? 'Radial' : added?.type === 'brush' ? 'Brush' : 'Linear';
+      const kindMap: Record<string, string> = {
+        radial: 'Radial',
+        brush: 'Brush',
+        linear: 'Linear',
+        ai_subject: 'AI Subject',
+        ai_background: 'AI Background',
+        ai_sky: 'AI Sky',
+        ai_people: 'AI People',
+        ai_skin: 'AI Skin',
+        ai_tap: 'AI Tap Select',
+      };
+      const kind = (added?.type && kindMap[added.type]) || 'Linear';
       return `${kind} Mask added`;
     }
     if (mb.length < ma.length) return 'Mask deleted';
@@ -1158,6 +1738,22 @@ export function deriveHistoryStepLabel(prev: EditState | null, next: EditState):
     Math.abs((ca.y || 0) - (cb.y || 0)) > 1e-4 ||
     Math.abs((ca.width || 1) - (cb.width || 1)) > 1e-4 ||
     Math.abs((ca.height || 1) - (cb.height || 1)) > 1e-4;
+
+  if (!arePerspectivesEqual(prev.perspective, next.perspective)) {
+    return 'Perspective adjusted';
+  }
+
+  if (!areLensBlurStatesEqual(prev.lensBlur, next.lensBlur)) {
+    if (!prev.lensBlur?.enabled && next.lensBlur?.enabled) return 'Lens Blur enabled';
+    if (prev.lensBlur?.enabled && !next.lensBlur?.enabled) return 'Lens Blur off';
+    return 'Lens Blur';
+  }
+
+  if (!areRetouchStatesEqual(prev.retouch, next.retouch)) {
+    if (!prev.retouch?.enabled && next.retouch?.enabled) return 'Retouch enabled';
+    if (prev.retouch?.enabled && !next.retouch?.enabled) return 'Retouch off';
+    return 'Retouch';
+  }
 
   if (cropChanged && !rotChanged && !strChanged) {
     return `Crop ${formatCropAspectLabel(cb.aspect)}`;
@@ -1227,12 +1823,19 @@ export function buildCopyEditsPayload(
     values.crop = sanitizeCrop(sourceState.crop);
     values.rotation = sourceState.rotation || 0;
     values.straighten = sourceState.straighten || 0;
+    values.perspective = clonePerspectiveState(sourceState.perspective);
   }
   if (groupSet.has('masks')) {
     values.masks = maskUtils.cloneMasks(sourceState.masks);
   }
   if (groupSet.has('spots')) {
     values.spots = spotUtils.cloneSpots(sourceState.spots);
+  }
+  if (groupSet.has('lensBlur')) {
+    values.lensBlur = cloneLensBlurState(sourceState.lensBlur);
+  }
+  if (groupSet.has('retouch')) {
+    values.retouch = cloneRetouchState(sourceState.retouch);
   }
 
   return {
@@ -1298,12 +1901,21 @@ export function applyCopiedEditsToState(
     if (typeof v.straighten === 'number' && Number.isFinite(v.straighten)) {
       merged.straighten = Math.max(-45, Math.min(45, v.straighten));
     }
+    if (v.perspective) {
+      merged.perspective = sanitizePerspective(v.perspective as PerspectiveState);
+    }
   }
   if (groupSet.has('masks') && Array.isArray(v.masks)) {
     merged.masks = maskUtils.cloneMasks(v.masks);
   }
   if (groupSet.has('spots') && Array.isArray(v.spots)) {
     merged.spots = spotUtils.cloneSpots(v.spots);
+  }
+  if (groupSet.has('lensBlur') && v.lensBlur) {
+    merged.lensBlur = cloneLensBlurState(v.lensBlur as EditState['lensBlur']);
+  }
+  if (groupSet.has('retouch') && v.retouch) {
+    merged.retouch = cloneRetouchState(v.retouch as EditState['retouch']);
   }
 
   merged.grainSeed = keptSeed;

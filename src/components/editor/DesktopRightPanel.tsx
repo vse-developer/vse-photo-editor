@@ -1,9 +1,10 @@
-import React, { useRef, useState } from 'react';
+import React, { useRef } from 'react';
 import { TOOL_TABS } from './ControlDeck';
 import { isPendingToolKey } from '../../engine/editState';
 import type { EditorTabKey, PendingToolKey } from '../../types/editor';
 
 export type RightToolSectionKey =
+  | 'quick'
   | 'light'
   | 'color'
   | 'hsl'
@@ -15,6 +16,8 @@ export type RightToolSectionKey =
   | 'crop'
   | 'masks'
   | 'spot'
+  | 'lensBlur'
+  | 'retouch'
   | 'text';
 
 export interface RightToolSectionItem {
@@ -23,17 +26,16 @@ export interface RightToolSectionItem {
   content: React.ReactNode;
 }
 
-const RIGHT_TOOL_ICONS: Partial<Record<RightToolSectionKey, React.ReactNode>> = TOOL_TABS.reduce(
-  (acc, item) => {
-    acc[item.key as RightToolSectionKey] = item.icon;
-    return acc;
-  },
-  {} as Partial<Record<RightToolSectionKey, React.ReactNode>>
-);
+const RIGHT_TOOL_ICONS: Partial<Record<RightToolSectionKey, React.ReactNode>> = {};
+const RIGHT_TOOL_GROUPS: Partial<Record<RightToolSectionKey, number>> = {};
+for (const item of TOOL_TABS) {
+  RIGHT_TOOL_ICONS[item.key as RightToolSectionKey] = item.icon;
+  RIGHT_TOOL_GROUPS[item.key as RightToolSectionKey] = item.group;
+}
 
 interface DesktopRightPanelProps {
   open: boolean;
-  isTabletOnly: boolean;
+  panelWidth: number;
   focusedDesktopTool: RightToolSectionKey;
   openSections: Record<RightToolSectionKey, boolean>;
   activeOverlayTool: PendingToolKey | null;
@@ -42,12 +44,8 @@ interface DesktopRightPanelProps {
   hasPendingForTab: (tab: EditorTabKey) => boolean;
   histogramNode: React.ReactNode;
   sections: RightToolSectionItem[];
-  tabletExtraPanels: {
-    presets: React.ReactNode;
-    snapshots: React.ReactNode;
-    history: React.ReactNode;
-  };
   onToggleOpen: () => void;
+  onResizeWidth: (width: number) => void;
   onResetAll: () => void;
   onToggleSection: (key: RightToolSectionKey) => void;
   onFocusAndOpenSection: (key: RightToolSectionKey) => void;
@@ -55,7 +53,6 @@ interface DesktopRightPanelProps {
   onApplySection: (key: RightToolSectionKey) => void;
   onCancelSection: (key: PendingToolKey) => void;
   tutorialFocusSectionKey?: RightToolSectionKey | null;
-  tutorialTabletMode?: 'tools' | 'presets' | 'snapshots' | 'history' | null;
 }
 
 /**
@@ -65,7 +62,7 @@ interface DesktopRightPanelProps {
  */
 export const DesktopRightPanel: React.FC<DesktopRightPanelProps> = ({
   open,
-  isTabletOnly,
+  panelWidth,
   focusedDesktopTool,
   openSections,
   activeOverlayTool,
@@ -74,8 +71,8 @@ export const DesktopRightPanel: React.FC<DesktopRightPanelProps> = ({
   hasPendingForTab,
   histogramNode,
   sections,
-  tabletExtraPanels,
   onToggleOpen,
+  onResizeWidth,
   onResetAll,
   onToggleSection,
   onFocusAndOpenSection,
@@ -83,30 +80,17 @@ export const DesktopRightPanel: React.FC<DesktopRightPanelProps> = ({
   onApplySection,
   onCancelSection,
   tutorialFocusSectionKey,
-  tutorialTabletMode,
 }) => {
-  // On tablets (768–1023px), Left panel isn't shown, so offer Presets/Snapshots/History modes cleanly
-  const [tabletMode, setTabletMode] = useState<'tools' | 'presets' | 'snapshots' | 'history'>('tools');
   const sectionRefs = useRef<Partial<Record<RightToolSectionKey, HTMLElement | null>>>({});
 
   React.useEffect(() => {
-    if (tutorialTabletMode) {
-      setTabletMode(tutorialTabletMode);
-    }
-  }, [tutorialTabletMode]);
-
-  React.useEffect(() => {
     if (!tutorialFocusSectionKey) return;
-    if (isTabletOnly) setTabletMode('tools');
     window.setTimeout(() => {
       sectionRefs.current[tutorialFocusSectionKey]?.scrollIntoView({ behavior: 'auto', block: 'start' });
     }, 60);
-  }, [tutorialFocusSectionKey, isTabletOnly]);
+  }, [tutorialFocusSectionKey]);
 
   const handleRailToolClick = (key: RightToolSectionKey) => {
-    if (isTabletOnly && tabletMode !== 'tools') {
-      setTabletMode('tools');
-    }
     if (open && focusedDesktopTool === key && openSections[key]) {
       onToggleOpen();
       return;
@@ -125,11 +109,38 @@ export const DesktopRightPanel: React.FC<DesktopRightPanelProps> = ({
       className={open ? 'desktop-side-cluster is-right is-open' : 'desktop-side-cluster is-right is-collapsed'}
       id="desktop-right-cluster"
     >
+      {open && (
+        <div
+          className="desktop-resize-handle is-right"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize right panel"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            const startX = e.clientX;
+            const startW = panelWidth;
+            const onMove = (mv: PointerEvent) => {
+              const next = Math.max(256, Math.min(480, Math.round(startW - (mv.clientX - startX))));
+              onResizeWidth(next);
+            };
+            const onUp = () => {
+              window.removeEventListener('pointermove', onMove);
+              window.removeEventListener('pointerup', onUp);
+              window.removeEventListener('pointercancel', onUp);
+            };
+            window.addEventListener('pointermove', onMove);
+            window.addEventListener('pointerup', onUp);
+            window.addEventListener('pointercancel', onUp);
+          }}
+        />
+      )}
+
       <aside
         className="desktop-side-panel desktop-right-panel"
         id="desktop-right-panel"
         aria-label="Histogram and Editing Tools"
         aria-hidden={!open}
+        style={open ? ({ width: `${panelWidth}px` } as React.CSSProperties) : undefined}
       >
         <div className="desktop-panel-head">
           <span className="desktop-panel-title">Edit</span>
@@ -160,39 +171,8 @@ export const DesktopRightPanel: React.FC<DesktopRightPanelProps> = ({
         {/* Histogram sits pinned at top of right panel */}
         <div className="desktop-right-histogram">{histogramNode}</div>
 
-        {isTabletOnly && (
-          <div className="tablet-mode-switcher" role="tablist" aria-label="Editor panel view">
-            {(
-              [
-                { key: 'tools', label: 'Tools' },
-                { key: 'presets', label: 'Presets' },
-                { key: 'snapshots', label: 'Snapshots' },
-                { key: 'history', label: 'History' },
-              ] as const
-            ).map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                role="tab"
-                aria-selected={tabletMode === item.key}
-                className={tabletMode === item.key ? 'tablet-mode-btn is-active' : 'tablet-mode-btn'}
-                onClick={() => setTabletMode(item.key)}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-        )}
-
         <div className="desktop-panel-scroll desktop-tools-scroll">
-          {isTabletOnly && tabletMode === 'presets' ? (
-            <div className="desktop-tool-body">{tabletExtraPanels.presets}</div>
-          ) : isTabletOnly && tabletMode === 'snapshots' ? (
-            <div className="desktop-tool-body">{tabletExtraPanels.snapshots}</div>
-          ) : isTabletOnly && tabletMode === 'history' ? (
-            <div className="desktop-tool-body">{tabletExtraPanels.history}</div>
-          ) : (
-            sections.map((section) => {
+          {sections.map((section) => {
               const isExpanded = openSections[section.key];
               const isPendingTool = isPendingToolKey(section.key);
               const isOverlayActive = isPendingTool && activeOverlayTool === section.key;
@@ -284,8 +264,7 @@ export const DesktopRightPanel: React.FC<DesktopRightPanelProps> = ({
                   )}
                 </section>
               );
-            })
-          )}
+            })}
         </div>
       </aside>
 
@@ -311,35 +290,39 @@ export const DesktopRightPanel: React.FC<DesktopRightPanelProps> = ({
         <div className="desktop-rail-divider" aria-hidden="true" />
 
         <div className="desktop-rail-tools-scroll">
-          {sections.map((section) => {
+          {sections.map((section, idx) => {
+            const prevGroup = idx > 0 ? RIGHT_TOOL_GROUPS[sections[idx - 1].key] : RIGHT_TOOL_GROUPS[section.key];
+            const showDivider = idx > 0 && prevGroup !== RIGHT_TOOL_GROUPS[section.key];
             const isRailActive = open && focusedDesktopTool === section.key && openSections[section.key];
             const isLastUsedMinimized = !open && focusedDesktopTool === section.key;
             const isPendingOverlay = activeOverlayTool === section.key;
             return (
-              <button
-                key={section.key}
-                type="button"
-                className={[
-                  'desktop-rail-icon-btn',
-                  isRailActive || isPendingOverlay ? 'is-active' : '',
-                  isLastUsedMinimized ? 'is-last-used' : '',
-                ]
-                  .filter(Boolean)
-                  .join(' ')}
-                title={
-                  isRailActive
-                    ? `${section.label} (click to collapse panel)`
-                    : `Open ${section.label}`
-                }
-                aria-label={section.label}
-                aria-pressed={isRailActive}
-                onClick={() => handleRailToolClick(section.key)}
-              >
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  {RIGHT_TOOL_ICONS[section.key]}
-                </svg>
-                {isLastUsedMinimized && <span className="rail-last-used-dot" aria-hidden="true" />}
-              </button>
+              <React.Fragment key={section.key}>
+                {showDivider && <div className="desktop-rail-divider" aria-hidden="true" />}
+                <button
+                  type="button"
+                  className={[
+                    'desktop-rail-icon-btn',
+                    isRailActive || isPendingOverlay ? 'is-active' : '',
+                    isLastUsedMinimized ? 'is-last-used' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  title={
+                    isRailActive
+                      ? `${section.label} (click to collapse panel)`
+                      : `Open ${section.label}`
+                  }
+                  aria-label={section.label}
+                  aria-pressed={isRailActive}
+                  onClick={() => handleRailToolClick(section.key)}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    {RIGHT_TOOL_ICONS[section.key]}
+                  </svg>
+                  {isLastUsedMinimized && <span className="rail-last-used-dot" aria-hidden="true" />}
+                </button>
+              </React.Fragment>
             );
           })}
         </div>

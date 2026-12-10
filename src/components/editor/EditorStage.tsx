@@ -6,6 +6,8 @@ const FLOATING_TOOL_NAMES: Record<PendingToolKey, string> = {
   geometry: 'Geometry',
   masks: 'Masks',
   spot: 'Spots',
+  lensBlur: 'Lens Blur',
+  retouch: 'Retouch',
   text: 'Text',
 };
 
@@ -20,14 +22,18 @@ interface EditorStageProps {
   cropBoxRef: React.RefObject<HTMLDivElement | null>;
   geometryOverlayRef: React.RefObject<HTMLDivElement | null>;
   clippingOverlayRef: React.RefObject<HTMLCanvasElement | null>;
+  perspectiveOverlayRef: React.RefObject<HTMLCanvasElement | null>;
   maskOverlayRef: React.RefObject<HTMLCanvasElement | null>;
   spotOverlayRef: React.RefObject<HTMLCanvasElement | null>;
+  lensBlurOverlayRef: React.RefObject<HTMLCanvasElement | null>;
+  retouchOverlayRef: React.RefObject<HTMLCanvasElement | null>;
   textOverlayRef: React.RefObject<HTMLCanvasElement | null>;
   wbPickerOverlayRef: React.RefObject<HTMLDivElement | null>;
   wbLoupeRef: React.RefObject<HTMLCanvasElement | null>;
   hasPhoto: boolean;
   isComparingOriginal: boolean;
   isShowingOriginalImg: boolean;
+  isHoldingBeforeRetouch?: boolean;
   isMaximized: boolean;
   geometryAngleDeg: number;
   floatingPendingTool: PendingToolKey | null;
@@ -37,6 +43,7 @@ interface EditorStageProps {
   rawProgressText: string;
   rawProgressPct: number;
   isWbEyedropperActive: boolean;
+  phoneFloatingToolbar?: React.ReactNode;
   onCancelWbEyedropper: () => void;
   onToggleMaximize: () => void;
   onApplyFloatingPendingTool: (tool: PendingToolKey) => void;
@@ -53,9 +60,20 @@ interface EditorStageProps {
   onSpotPointerDown: (e: React.PointerEvent<HTMLCanvasElement>) => void;
   onSpotPointerMove: (e: React.PointerEvent<HTMLCanvasElement>) => void;
   onSpotPointerUp: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onLensBlurPointerDown: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onLensBlurPointerMove: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onLensBlurPointerUp: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onLensBlurPointerLeave: () => void;
+  onRetouchPointerDown: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onRetouchPointerMove: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onRetouchPointerUp: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onRetouchPointerLeave: () => void;
   onTextPointerDown: (e: React.PointerEvent<HTMLCanvasElement>) => void;
   onTextPointerMove: (e: React.PointerEvent<HTMLCanvasElement>) => void;
   onTextPointerUp: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onPerspectivePointerDown: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onPerspectivePointerMove: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  onPerspectivePointerUp: (e: React.PointerEvent<HTMLCanvasElement>) => void;
   onWbPointerDown: (e: React.PointerEvent<HTMLDivElement>) => void;
   onWbPointerMove: (e: React.PointerEvent<HTMLDivElement>) => void;
   onWbPointerUp: (e: React.PointerEvent<HTMLDivElement>) => void;
@@ -73,14 +91,18 @@ export const EditorStage: React.FC<EditorStageProps> = ({
   cropBoxRef,
   geometryOverlayRef,
   clippingOverlayRef,
+  perspectiveOverlayRef,
   maskOverlayRef,
   spotOverlayRef,
+  lensBlurOverlayRef,
+  retouchOverlayRef,
   textOverlayRef,
   wbPickerOverlayRef,
   wbLoupeRef,
   hasPhoto,
   isComparingOriginal,
   isShowingOriginalImg,
+  isHoldingBeforeRetouch,
   isMaximized,
   geometryAngleDeg,
   floatingPendingTool,
@@ -90,6 +112,7 @@ export const EditorStage: React.FC<EditorStageProps> = ({
   rawProgressText,
   rawProgressPct,
   isWbEyedropperActive,
+  phoneFloatingToolbar,
   onCancelWbEyedropper,
   onToggleMaximize,
   onApplyFloatingPendingTool,
@@ -106,9 +129,20 @@ export const EditorStage: React.FC<EditorStageProps> = ({
   onSpotPointerDown,
   onSpotPointerMove,
   onSpotPointerUp,
+  onLensBlurPointerDown,
+  onLensBlurPointerMove,
+  onLensBlurPointerUp,
+  onLensBlurPointerLeave,
+  onRetouchPointerDown,
+  onRetouchPointerMove,
+  onRetouchPointerUp,
+  onRetouchPointerLeave,
   onTextPointerDown,
   onTextPointerMove,
   onTextPointerUp,
+  onPerspectivePointerDown,
+  onPerspectivePointerMove,
+  onPerspectivePointerUp,
   onWbPointerDown,
   onWbPointerMove,
   onWbPointerUp,
@@ -204,6 +238,17 @@ export const EditorStage: React.FC<EditorStageProps> = ({
         />
 
         <canvas
+          ref={perspectiveOverlayRef}
+          className="perspective-overlay is-hidden"
+          id="perspective-overlay-canvas"
+          aria-label="Perspective grid and guided upright overlay"
+          onPointerDown={onPerspectivePointerDown}
+          onPointerMove={onPerspectivePointerMove}
+          onPointerUp={onPerspectivePointerUp}
+          onPointerCancel={onPerspectivePointerUp}
+        />
+
+        <canvas
           ref={maskOverlayRef}
           className="mask-overlay is-hidden"
           id="mask-overlay-canvas"
@@ -224,6 +269,30 @@ export const EditorStage: React.FC<EditorStageProps> = ({
           onPointerMove={onSpotPointerMove}
           onPointerUp={onSpotPointerUp}
           onPointerCancel={onSpotPointerUp}
+        />
+
+        <canvas
+          ref={lensBlurOverlayRef}
+          className="lens-blur-overlay is-hidden"
+          id="lens-blur-overlay-canvas"
+          aria-label="Interactive Lens Blur focus overlay"
+          onPointerDown={onLensBlurPointerDown}
+          onPointerMove={onLensBlurPointerMove}
+          onPointerUp={onLensBlurPointerUp}
+          onPointerCancel={onLensBlurPointerUp}
+          onPointerLeave={onLensBlurPointerLeave}
+        />
+
+        <canvas
+          ref={retouchOverlayRef}
+          className="retouch-overlay is-hidden"
+          id="retouch-overlay-canvas"
+          aria-label="Interactive Portrait Retouch overlay"
+          onPointerDown={onRetouchPointerDown}
+          onPointerMove={onRetouchPointerMove}
+          onPointerUp={onRetouchPointerUp}
+          onPointerCancel={onRetouchPointerUp}
+          onPointerLeave={onRetouchPointerLeave}
         />
 
         <canvas
@@ -258,13 +327,15 @@ export const EditorStage: React.FC<EditorStageProps> = ({
 
         <div
           className={
-            isComparingOriginal || isShowingOriginalImg
+            isComparingOriginal || isShowingOriginalImg || isHoldingBeforeRetouch
               ? 'compare-badge'
               : 'compare-badge is-hidden'
           }
           id="compare-badge"
         >
-          Original
+          {isHoldingBeforeRetouch && !isComparingOriginal && !isShowingOriginalImg
+            ? 'Before Retouch'
+            : 'Original'}
         </div>
         <div
           className={rawPreviewOnly ? 'raw-preview-badge' : 'raw-preview-badge is-hidden'}
@@ -308,21 +379,24 @@ export const EditorStage: React.FC<EditorStageProps> = ({
         </div>
       )}
 
-      {/* Restore panels floating button when Maximize Preview is active */}
+      {/* Phone collapsible floating mini-toolbar over the photo */}
+      {!isMaximized && phoneFloatingToolbar}
+
+      {/* Restore panels floating button when Focus Mode is active */}
       {isMaximized && (
         <button
           type="button"
           id="restore-maximize-btn"
           className="stage-restore-maximize-btn"
-          aria-label="Exit maximized preview"
-          title="Restore panels (Tab or Esc)"
+          aria-label="Exit focus mode"
+          title="Exit focus mode (tap photo, Tab, F, or Esc)"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={onToggleMaximize}
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z" />
           </svg>
-          <span>Exit full preview</span>
+          <span>Exit focus</span>
         </button>
       )}
 

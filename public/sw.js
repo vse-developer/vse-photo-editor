@@ -7,6 +7,7 @@
  */
 
 const CACHE_NAME = 'vse-photo-editor-v2-fonts';
+const AI_MODEL_CACHE = 'vse-ai-models-v1';
 
 const FONT_ASSETS = [
   './fonts/fonts.css',
@@ -139,7 +140,7 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key !== CACHE_NAME)
+            .filter((key) => key !== CACHE_NAME && key !== AI_MODEL_CACHE)
             .map((oldKey) => caches.delete(oldKey))
         )
       )
@@ -152,10 +153,32 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  // Only handle same-origin requests; never intercept Google OAuth/Drive or external APIs.
+
+  // Cache MediaPipe segmentation & face landmark models lazily on demand so AI Masking and Retouch work offline after first download.
+  if (
+    url.origin === 'https://storage.googleapis.com' &&
+    url.pathname.startsWith('/mediapipe-models/')
+  ) {
+    event.respondWith(
+      caches.open(AI_MODEL_CACHE).then((cache) =>
+        cache.match(request).then((cached) => {
+          if (cached) return cached;
+          return fetch(request).then((response) => {
+            if (response && response.ok) {
+              cache.put(request, response.clone());
+            }
+            return response;
+          });
+        })
+      )
+    );
+    return;
+  }
+
+  // Only handle same-origin requests beyond MediaPipe models; never intercept Google OAuth/Drive or external APIs.
   if (url.origin !== self.location.origin) return;
 
-  // Cache-first for bundled fonts, icons, vendor decoders, and hashed build assets
+  // Cache-first for bundled fonts, icons, vendor decoders/WASM, and hashed build assets
   if (
     url.pathname.includes('/fonts/') ||
     url.pathname.includes('/icons/') ||

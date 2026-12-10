@@ -22,6 +22,7 @@ import {
   buildExportedPresetsPayload,
   buildExportedSettingsPayload,
   deserializeEditStateFromBackup,
+  normalizeBackupPhotoTags,
   normalizePhotoFlag,
   normalizePhotoRating,
   serializeEditStateForBackup,
@@ -42,6 +43,8 @@ import {
 import { imageFormats, storageDb } from './index';
 import { ensureBundledFontsLoaded } from './textFonts';
 import { drawTextLayersOnFramedCanvas } from './textRenderer';
+import { processLensBlurIfEnabled } from './lensBlur';
+import { ensureRetouchReadyForExport, processRetouchIfEnabled } from './retouch';
 import type { VseAdjustmentEngineInstance } from './shaderEngine.d';
 import type {
   AlbumRecord,
@@ -50,6 +53,7 @@ import type {
   EditState,
   PhotoFlag,
   PhotoRecord,
+  PhotoTagItem,
   PresetRecord,
   SnapshotRecord,
 } from '../types/editor';
@@ -109,6 +113,8 @@ export interface CloudPhotoEntry {
   flag: PhotoFlag;
   albums: string[];
   snapshots: SnapshotRecord[];
+  tags?: PhotoTagItem[];
+  tagsScannedAt?: number;
   updated_at: number;
   cameraWhiteBalance?: PhotoRecord['cameraWhiteBalance'];
   rawFullWidth?: number;
@@ -472,6 +478,11 @@ export function buildCloudPhotoEntry(photo: PhotoRecord): CloudPhotoEntry {
       createdAt: s.createdAt || Date.now(),
       editState: serializeEditStateForBackup(s.editState),
     })),
+    tags: normalizeBackupPhotoTags(photo.tags),
+    tagsScannedAt:
+      typeof photo.tagsScannedAt === 'number' && Number.isFinite(photo.tagsScannedAt)
+        ? photo.tagsScannedAt
+        : 0,
     updated_at: photo.updatedAt || photo.createdAt || Date.now(),
     cameraWhiteBalance: photo.cameraWhiteBalance || null,
     rawFullWidth: photo.rawFullWidth || 0,
@@ -698,6 +709,11 @@ export async function syncLibraryMetadataWithDrive(options: {
         flag: normalizePhotoFlag(remoteEntry.flag),
         albumIds: Array.isArray(remoteEntry.albums) ? remoteEntry.albums : [],
         snapshots: restoredSnaps,
+        tags: normalizeBackupPhotoTags(remoteEntry.tags),
+        tagsScannedAt:
+          typeof remoteEntry.tagsScannedAt === 'number' && Number.isFinite(remoteEntry.tagsScannedAt)
+            ? remoteEntry.tagsScannedAt
+            : 0,
         editState: restoredEditState,
         hasEdits: doesEditStateHaveEdits(restoredEditState),
         cloudOnly: true,
@@ -755,6 +771,14 @@ export async function syncLibraryMetadataWithDrive(options: {
           flag: normalizePhotoFlag(remoteEntry.flag),
           albumIds: Array.isArray(remoteEntry.albums) ? remoteEntry.albums : [],
           snapshots: restoredSnaps,
+          tags:
+            remoteEntry.tags !== undefined
+              ? normalizeBackupPhotoTags(remoteEntry.tags)
+              : normalizeBackupPhotoTags(local.tags),
+          tagsScannedAt:
+            typeof remoteEntry.tagsScannedAt === 'number'
+              ? remoteEntry.tagsScannedAt
+              : local.tagsScannedAt || 0,
           editState: restoredEditState,
           hasEdits: doesEditStateHaveEdits(restoredEditState),
           thumbnailBlob: nextThumbBlob ?? undefined,
@@ -863,7 +887,18 @@ async function regenerateThumbForPhoto(
     const adjusted = adjustmentEngine.process(baseCanvas, tw, th, editState, {
       detailRadiusScale: radiusScale,
     });
-    renderTransformedFrame(adjusted, tw, th, outCanvas, outCtx, true, editState);
+    const thumbCacheKey = `drive_thumb_${fileName}_${tw}x${th}`;
+    await ensureRetouchReadyForExport(adjusted, tw, th, editState.retouch, thumbCacheKey);
+    const retouched = processRetouchIfEnabled(adjusted, tw, th, editState.retouch, {
+      cacheKey: thumbCacheKey,
+      detailRadiusScale: radiusScale,
+      fastPreview: false,
+    });
+    const blurred = processLensBlurIfEnabled(retouched, tw, th, editState.lensBlur, {
+      detailRadiusScale: radiusScale,
+      fastPreview: false,
+    });
+    renderTransformedFrame(blurred, tw, th, outCanvas, outCtx, true, editState);
     if (Array.isArray(editState.textLayers) && editState.textLayers.length > 0) {
       await ensureBundledFontsLoaded(editState.textLayers);
       drawTextLayersOnFramedCanvas(outCanvas, outCtx, tw, th, editState, true);

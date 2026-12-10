@@ -6,6 +6,8 @@ import {
   generateId,
   generatePhotoGrainSeed,
   mergeWithDefaultEditState,
+  serializeLensBlurForJson,
+  serializeRetouchForJson,
 } from './editState';
 import {
   copyPhotoSourceToMemory,
@@ -22,8 +24,10 @@ import {
 import { loadUserPresetsFromLocalStorage, sanitizeUserPreset } from './presets';
 import { ensureBundledFontsLoaded } from './textFonts';
 import { drawTextLayersOnFramedCanvas } from './textRenderer';
+import { decodeMaskBytesCompact, encodeMaskBytesCompact, isAiMask, isAiMaskType } from './aiMasking';
 import type {
   AlbumRecord,
+  AppLanguage,
   AppSettings,
   BackupSaveMethod,
   BackupSavePromptState,
@@ -32,6 +36,7 @@ import type {
   LastBackupInfo,
   PhotoFlag,
   PhotoRecord,
+  PhotoTagItem,
   PresetRecord,
   SnapshotRecord,
 } from '../types/editor';
@@ -57,6 +62,14 @@ export const VALID_BACKUP_SAVE_METHODS = new Set<BackupSaveMethod>([
   'ask',
   'share',
   'download',
+]);
+export const VALID_APP_LANGUAGES = new Set<AppLanguage>([
+  'en',
+  'es',
+  'fr',
+  'de',
+  'pt',
+  'ja',
 ]);
 
 export function loadAppSettings(): AppSettings {
@@ -97,6 +110,13 @@ export function loadAppSettings(): AppSettings {
         typeof parsed.cloudWifiOnly === 'boolean'
           ? parsed.cloudWifiOnly
           : DEFAULT_APP_SETTINGS.cloudWifiOnly,
+      autoTagPhotos:
+        typeof parsed.autoTagPhotos === 'boolean'
+          ? parsed.autoTagPhotos
+          : DEFAULT_APP_SETTINGS.autoTagPhotos,
+      language: VALID_APP_LANGUAGES.has(parsed.language as AppLanguage)
+        ? (parsed.language as AppLanguage)
+        : DEFAULT_APP_SETTINGS.language,
       updatedAt:
         typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)
           ? parsed.updatedAt
@@ -438,14 +458,36 @@ export function serializeEditStateForBackup(state: Partial<EditState>): Record<s
     if (m.type === 'brush' && m.maskData instanceof Uint8Array) {
       return {
         ...m,
-        maskData: Array.from(m.maskData),
+        maskData: encodeMaskBytesCompact(m.maskData),
+      };
+    }
+    if (isAiMask(m)) {
+      return {
+        ...m,
+        maskData: m.maskData instanceof Uint8Array ? encodeMaskBytesCompact(m.maskData) : [],
+        baseData: m.baseData instanceof Uint8Array ? encodeMaskBytesCompact(m.baseData) : [],
+        personLabels:
+          m.personLabels instanceof Uint8Array
+            ? encodeMaskBytesCompact(m.personLabels)
+            : undefined,
       };
     }
     return m;
   });
+  const lb = merged.lensBlur;
+  const serializedLensBlur = serializeLensBlurForJson(lb);
+  const rt = merged.retouch;
+  const hasManualBrush =
+    rt.manualBrushData instanceof Uint8Array && rt.manualBrushData.some((v) => v > 0);
+  const serializedRetouch = {
+    ...rt,
+    manualBrushData: hasManualBrush ? encodeMaskBytesCompact(rt.manualBrushData) : [],
+  };
   return {
     ...merged,
     masks: serializedMasks,
+    lensBlur: serializedLensBlur,
+    retouch: serializedRetouch,
   };
 }
 
@@ -456,24 +498,66 @@ export function deserializeEditStateFromBackup(raw: unknown): EditState {
   const obj = raw as Record<string, unknown>;
   const restoredMasks = Array.isArray(obj.masks)
     ? obj.masks.map((m) => {
-        if (m && typeof m === 'object' && (m as Record<string, unknown>).type === 'brush') {
-          const bm = m as Record<string, unknown>;
+        if (!m || typeof m !== 'object') return m;
+        const bm = m as Record<string, unknown>;
+        const mw = Math.max(16, Math.min(1024, Math.round(Number(bm.maskWidth) || 256)));
+        const mh = Math.max(16, Math.min(1024, Math.round(Number(bm.maskHeight) || 256)));
+        const expectedLen = mw * mh;
+        if (bm.type === 'brush') {
           return {
             ...bm,
-            maskData:
-              bm.maskData instanceof Uint8Array
-                ? bm.maskData
-                : Array.isArray(bm.maskData)
-                  ? new Uint8Array(bm.maskData as number[])
-                  : new Uint8Array(0),
+            maskData: decodeMaskBytesCompact(bm.maskData, expectedLen) || new Uint8Array(0),
+          };
+        }
+        if (isAiMaskType(bm.type)) {
+          const restoredMaskData =
+            decodeMaskBytesCompact(bm.maskData, expectedLen) || new Uint8Array(expectedLen);
+          const restoredBaseData =
+            decodeMaskBytesCompact(bm.baseData, expectedLen) || new Uint8Array(restoredMaskData);
+          const restoredLabels = bm.personLabels
+            ? decodeMaskBytesCompact(bm.personLabels, expectedLen) || undefined
+            : undefined;
+          return {
+            ...bm,
+            maskData: restoredMaskData,
+            baseData: restoredBaseData,
+            personLabels: restoredLabels,
           };
         }
         return m;
       })
     : [];
+  let restoredLensBlur = obj.lensBlur;
+  if (restoredLensBlur && typeof restoredLensBlur === 'object') {
+    const lbObj = restoredLensBlur as Record<string, unknown>;
+    restoredLensBlur = {
+      ...lbObj,
+      brushData:
+        lbObj.brushData instanceof Uint8Array
+          ? lbObj.brushData
+          : Array.isArray(lbObj.brushData)
+            ? new Uint8Array(lbObj.brushData as number[])
+            : new Uint8Array(0),
+    };
+  }
+  let restoredRetouch = obj.retouch;
+  if (restoredRetouch && typeof restoredRetouch === 'object') {
+    const rtObj = restoredRetouch as Record<string, unknown>;
+    const rw = Math.max(16, Math.min(1024, Math.round(Number(rtObj.manualBrushWidth) || 256)));
+    const rh = Math.max(16, Math.min(1024, Math.round(Number(rtObj.manualBrushHeight) || 256)));
+    const expectedRetouchLen = rw * rh;
+    restoredRetouch = {
+      ...rtObj,
+      manualBrushData: rtObj.manualBrushData
+        ? decodeMaskBytesCompact(rtObj.manualBrushData, expectedRetouchLen) || new Uint8Array(0)
+        : new Uint8Array(0),
+    };
+  }
   return mergeWithDefaultEditState({
     ...(obj as Partial<EditState>),
     masks: restoredMasks as EditState['masks'],
+    lensBlur: restoredLensBlur as EditState['lensBlur'],
+    retouch: restoredRetouch as EditState['retouch'],
   });
 }
 
@@ -488,6 +572,43 @@ export function normalizePhotoFlag(flag: unknown): PhotoFlag {
   return 'none';
 }
 
+export function normalizeBackupPhotoTags(rawTags: unknown): PhotoTagItem[] {
+  if (!Array.isArray(rawTags)) return [];
+  const byTag = new Map<string, PhotoTagItem>();
+  for (const raw of rawTags) {
+    let tagStr = '';
+    let conf = 0.85;
+    let source: 'auto' | 'custom' = 'auto';
+    if (typeof raw === 'string') {
+      tagStr = raw;
+      conf = 1;
+      source = 'custom';
+    } else if (raw && typeof raw === 'object') {
+      const obj = raw as Record<string, unknown>;
+      tagStr = typeof obj.tag === 'string' ? obj.tag : '';
+      conf =
+        typeof obj.confidence === 'number' && Number.isFinite(obj.confidence)
+          ? obj.confidence
+          : 0.8;
+      source = obj.source === 'custom' ? 'custom' : 'auto';
+    }
+    const cleanTag = tagStr.trim().toLowerCase().slice(0, 40);
+    if (!cleanTag) continue;
+    const clampedConf = Math.max(0, Math.min(1, Math.round(conf * 100) / 100));
+    const existing = byTag.get(cleanTag);
+    if (!existing) {
+      byTag.set(cleanTag, { tag: cleanTag, confidence: clampedConf, source });
+    } else {
+      byTag.set(cleanTag, {
+        tag: cleanTag,
+        confidence: Math.max(existing.confidence, clampedConf),
+        source: existing.source === 'custom' || source === 'custom' ? 'custom' : 'auto',
+      });
+    }
+  }
+  return Array.from(byTag.values());
+}
+
 export function buildExportedPhotoEntry(
   photo: PhotoRecord,
   extra: Record<string, unknown> = {}
@@ -500,6 +621,11 @@ export function buildExportedPhotoEntry(
     flag: normalizePhotoFlag(photo.flag),
     albumIds: Array.isArray(photo.albumIds) ? [...photo.albumIds] : [],
     dateTaken: photo.dateTaken || 0,
+    tags: normalizeBackupPhotoTags(photo.tags),
+    tagsScannedAt:
+      typeof photo.tagsScannedAt === 'number' && Number.isFinite(photo.tagsScannedAt)
+        ? photo.tagsScannedAt
+        : 0,
     editState: serializeEditStateForBackup(photo.editState),
     snapshots: (Array.isArray(photo.snapshots) ? photo.snapshots : []).map((snap) => ({
       id: snap.id || generateId('snap'),
@@ -521,17 +647,31 @@ export function buildExportedSettingsPayload(settings: AppSettings): AppSettings
     backupSaveMethod: settings.backupSaveMethod,
     cloudBackupOriginals: Boolean(settings.cloudBackupOriginals),
     cloudWifiOnly: Boolean(settings.cloudWifiOnly),
+    autoTagPhotos:
+      typeof settings.autoTagPhotos === 'boolean' ? settings.autoTagPhotos : true,
     updatedAt: settings.updatedAt,
   };
 }
 
 export function buildExportedPresetsPayload(): Record<string, unknown>[] {
-  return loadUserPresetsFromLocalStorage().map((p) => ({
-    id: p.id,
-    name: p.name,
-    createdAt: p.createdAt || Date.now(),
-    values: extractAdjustmentValues(p.values || {}, { includeGrain: true }),
-  }));
+  return loadUserPresetsFromLocalStorage().map((p) => {
+    const vals = extractAdjustmentValues(p.values || {}, { includeGrain: true }) as Record<
+      string,
+      unknown
+    >;
+    if (vals.lensBlur && typeof vals.lensBlur === 'object') {
+      vals.lensBlur = serializeLensBlurForJson(vals.lensBlur as EditState['lensBlur']);
+    }
+    if (vals.retouch && typeof vals.retouch === 'object') {
+      vals.retouch = serializeRetouchForJson(vals.retouch as EditState['retouch']);
+    }
+    return {
+      id: p.id,
+      name: p.name,
+      createdAt: p.createdAt || Date.now(),
+      values: vals,
+    };
+  });
 }
 
 async function readFileSliceUint8Array(file: Blob, start: number, end: number): Promise<Uint8Array> {
@@ -889,6 +1029,11 @@ export async function importNewPhotoFromBackupBlob(options: {
       flag: normalizePhotoFlag(entry.flag),
       albumIds: mappedAlbumIds,
       snapshots: mergedSnapshots,
+      tags: normalizeBackupPhotoTags(entry.tags),
+      tagsScannedAt:
+        typeof entry.tagsScannedAt === 'number' && Number.isFinite(entry.tagsScannedAt)
+          ? entry.tagsScannedAt
+          : 0,
       dateTaken,
       editState: restoredState,
       hasEdits: doesEditStateHaveEdits(restoredState),

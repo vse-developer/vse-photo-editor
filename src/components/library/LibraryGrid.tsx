@@ -8,6 +8,7 @@ interface LibraryGridProps {
   selectedPhotoIds: Set<string>;
   thumbUrls: Map<string, string>;
   onCardClick: (photo: PhotoRecord) => void;
+  onShowPhotoInfo: (photo: PhotoRecord) => void;
   onDeletePhoto: (photo: PhotoRecord) => void;
 }
 
@@ -18,11 +19,14 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
   selectedPhotoIds,
   thumbUrls,
   onCardClick,
+  onShowPhotoInfo,
   onDeletePhoto,
 }) => {
   return (
     <div
-      className={visible ? 'library-grid' : 'library-grid is-hidden'}
+      className={`${visible ? 'library-grid' : 'library-grid is-hidden'}${
+        isSelectMode ? ' is-selecting' : ''
+      }`}
       id="library-grid"
       role="list"
       aria-label="Imported photos"
@@ -119,6 +123,21 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
                 <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
               </svg>
             </span>
+
+            <button
+              type="button"
+              className="library-info-btn"
+              aria-label={`Photo info and tags for ${photo.name}`}
+              title="Photo info & tags"
+              onClick={(e) => {
+                e.stopPropagation();
+                onShowPhotoInfo(photo);
+              }}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z" />
+              </svg>
+            </button>
 
             <button
               type="button"
