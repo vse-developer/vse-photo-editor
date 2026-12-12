@@ -41,8 +41,6 @@ import {
   resolvePhotoMimeType,
 } from './imagePipeline';
 import { imageFormats, storageDb } from './index';
-import { ensureBundledFontsLoaded } from './textFonts';
-import { drawTextLayersOnFramedCanvas } from './textRenderer';
 import { processLensBlurIfEnabled } from './lensBlur';
 import { ensureRetouchReadyForExport, processRetouchIfEnabled } from './retouch';
 import type { VseAdjustmentEngineInstance } from './shaderEngine.d';
@@ -900,8 +898,14 @@ async function regenerateThumbForPhoto(
     });
     renderTransformedFrame(blurred, tw, th, outCanvas, outCtx, true, editState);
     if (Array.isArray(editState.textLayers) && editState.textLayers.length > 0) {
-      await ensureBundledFontsLoaded(editState.textLayers);
-      drawTextLayersOnFramedCanvas(outCanvas, outCtx, tw, th, editState, true);
+      try {
+        const [{ ensureBundledFontsLoaded }, { drawTextLayersOnFramedCanvas }] =
+          await Promise.all([import('./textFonts'), import('./textRenderer')]);
+        await ensureBundledFontsLoaded(editState.textLayers);
+        drawTextLayersOnFramedCanvas(outCanvas, outCtx, tw, th, editState, true);
+      } catch (textErr) {
+        console.warn('Skipped optional text overlay during Drive thumbnail render:', textErr);
+      }
     }
     return await createThumbnailBlob(outCanvas, libraryThumbSize);
   } finally {

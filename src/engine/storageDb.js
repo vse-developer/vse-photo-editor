@@ -125,26 +125,44 @@
     return Array.from(byName.values());
   }
 
+  function formatDbError(err, fallbackMessage) {
+    if (!err) return fallbackMessage;
+    const name = typeof err.name === 'string' && err.name && err.name !== 'Error' ? err.name : '';
+    const msg = typeof err.message === 'string' ? err.message.trim() : String(err || '').trim();
+    if (name && msg) {
+      return msg.toLowerCase().includes(name.toLowerCase()) ? msg : `${name}: ${msg}`;
+    }
+    return msg || name || fallbackMessage;
+  }
+
   /**
    * Reconstructs a `Blob` when a record was stored using the raw `ArrayBuffer`
    * fallback (for browsers such as Android Chrome where writing a `Blob` fails
    * with `InvalidBlob`).
    */
   function materializeStoredBlob(blobField, bufferField, mimeType) {
-    if (
-      blobField &&
-      typeof Blob !== 'undefined' &&
-      blobField instanceof Blob &&
-      typeof blobField.size === 'number'
-    ) {
-      return blobField;
+    try {
+      if (
+        blobField &&
+        typeof Blob !== 'undefined' &&
+        blobField instanceof Blob &&
+        typeof blobField.size === 'number'
+      ) {
+        return blobField;
+      }
+    } catch (_) {
+      // Fall through to ArrayBuffer reconstruction if legacy Blob handle throws
     }
-    if (
-      bufferField &&
-      (bufferField instanceof ArrayBuffer || ArrayBuffer.isView(bufferField)) &&
-      typeof Blob !== 'undefined'
-    ) {
-      return new Blob([bufferField], { type: String(mimeType || '') });
+    try {
+      if (
+        bufferField &&
+        (bufferField instanceof ArrayBuffer || ArrayBuffer.isView(bufferField)) &&
+        typeof Blob !== 'undefined'
+      ) {
+        return new Blob([bufferField], { type: String(mimeType || '') });
+      }
+    } catch (_) {
+      // Ignore malformed stored buffer
     }
     return null;
   }
@@ -184,7 +202,7 @@
     const dateTaken = typeof record.dateTaken === 'number' && Number.isFinite(record.dateTaken) && record.dateTaken > 0
       ? record.dateTaken
       : 0;
-    const name = record.name || 'Untitled Photo';
+    const name = typeof record.name === 'string' && record.name.trim() ? record.name : 'Untitled Photo';
     const mimeType = String(record.mimeType || '').trim();
     const thumbnailMimeType = String(record.thumbnailMimeType || 'image/jpeg').trim();
     const thumbnailBlob = materializeStoredBlob(
@@ -195,13 +213,34 @@
     const originalSize = typeof record.originalSize === 'number' && Number.isFinite(record.originalSize)
       ? Math.max(0, record.originalSize)
       : 0;
+    const width = typeof record.width === 'number' && Number.isFinite(record.width)
+      ? Math.max(0, record.width)
+      : 0;
+    const height = typeof record.height === 'number' && Number.isFinite(record.height)
+      ? Math.max(0, record.height)
+      : 0;
+    const rawFullWidth = typeof record.rawFullWidth === 'number' && Number.isFinite(record.rawFullWidth)
+      ? Math.max(0, record.rawFullWidth)
+      : 0;
+    const rawFullHeight = typeof record.rawFullHeight === 'number' && Number.isFinite(record.rawFullHeight)
+      ? Math.max(0, record.rawFullHeight)
+      : 0;
+    const safeEditState = record.editState && typeof record.editState === 'object' ? record.editState : {};
 
     return {
       ...record,
+      id: typeof record.id === 'string' && record.id ? record.id : String(record.id || `photo_${createdAt}`),
       name,
       nameLower: String(name).trim().toLowerCase(),
       mimeType,
       originalSize,
+      width,
+      height,
+      rawFullWidth,
+      rawFullHeight,
+      rawPreviewOnly: Boolean(record.rawPreviewOnly),
+      cameraWhiteBalance: record.cameraWhiteBalance !== undefined ? record.cameraWhiteBalance : null,
+      editState: safeEditState,
       thumbnailBlob,
       thumbnailMimeType,
       rating: normalizeRatingValue(record.rating),
@@ -234,7 +273,8 @@
 
     dbPromise = new Promise((resolve, reject) => {
       if (typeof indexedDB === 'undefined') {
-        reject(new Error('Local storage database is not supported in this browser.'));
+        dbPromise = null;
+        reject(new Error('IndexedDB is unavailable in this browser or private mode.'));
         return;
       }
 
@@ -243,7 +283,7 @@
         request = indexedDB.open(DB_NAME, DB_VERSION);
       } catch (err) {
         dbPromise = null;
-        reject(new Error((err && err.message) || 'Could not open local storage database.'));
+        reject(new Error(formatDbError(err, 'Could not open local storage database.')));
         return;
       }
 
@@ -271,22 +311,44 @@
           ['albumIds', 'albumIds', { unique: false, multiEntry: true }]
         ];
         photoIndexes.forEach(([idxName, keyPath, opts]) => {
-          if (!photoStore.indexNames.contains(idxName)) {
-            photoStore.createIndex(idxName, keyPath, opts);
+          try {
+            if (!photoStore.indexNames.contains(idxName)) {
+              photoStore.createIndex(idxName, keyPath, opts);
+            }
+          } catch (idxErr) {
+            console.warn(`Could not create index ${idxName}:`, idxErr);
           }
         });
 
-        // Backfill organization defaults on legacy v1 photo records so IndexedDB
-        // indexes include every previously saved photo
+        // Backfill organization defaults on legacy v1 photo records defensively so an
+        // older or malformed record never aborts the schema upgrade transaction.
         if (event.oldVersion > 0 && event.oldVersion < 2) {
-          const backfillCursor = photoStore.openCursor();
-          backfillCursor.onsuccess = (cursorEvt) => {
-            const cursor = cursorEvt.target.result;
-            if (!cursor) return;
-            const normalized = normalizePhotoRecordFields(cursor.value);
-            cursor.update(normalized);
-            cursor.continue();
-          };
+          try {
+            const backfillCursor = photoStore.openCursor();
+            backfillCursor.onsuccess = (cursorEvt) => {
+              const cursor = cursorEvt.target.result;
+              if (!cursor) return;
+              try {
+                const normalized = normalizePhotoRecordFields(cursor.value);
+                cursor.update(normalized);
+              } catch (recordErr) {
+                console.warn('Skipping malformed legacy photo record during upgrade:', recordErr);
+              }
+              try {
+                cursor.continue();
+              } catch (_) {
+                // ignore cursor advance error
+              }
+            };
+            backfillCursor.onerror = (cursorErrEvt) => {
+              if (cursorErrEvt && typeof cursorErrEvt.preventDefault === 'function') {
+                cursorErrEvt.preventDefault();
+              }
+              console.warn('Legacy photo backfill cursor warning:', backfillCursor.error);
+            };
+          } catch (upgradeErr) {
+            console.warn('Legacy photo backfill skipped:', upgradeErr);
+          }
         }
 
         // 2. Separate store for large original image blobs so Library queries stay fast
@@ -321,11 +383,15 @@
       };
       request.onerror = () => {
         dbPromise = null;
-        reject(request.error || new Error('Failed to open local photo storage.'));
+        reject(new Error(formatDbError(request.error, 'Failed to open local photo storage.')));
       };
       request.onblocked = () => {
         dbPromise = null;
-        reject(new Error('Photo storage is busy in another tab. Please close other tabs and try again.'));
+        reject(
+          new Error(
+            'IndexedDB blocked: Photo storage is busy in another tab. Please close other tabs and try again.'
+          )
+        );
       };
     });
 
@@ -335,15 +401,15 @@
   function requestToPromise(request) {
     return new Promise((resolve, reject) => {
       request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error || new Error('Database read failed.'));
+      request.onerror = () => reject(new Error(formatDbError(request.error, 'Database read failed.')));
     });
   }
 
   function transactionDone(tx) {
     return new Promise((resolve, reject) => {
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error || new Error('Local storage transaction failed.'));
-      tx.onabort = () => reject(tx.error || new Error('Local storage transaction was aborted.'));
+      tx.onerror = () => reject(new Error(formatDbError(tx.error, 'Local storage transaction failed.')));
+      tx.onabort = () => reject(new Error(formatDbError(tx.error, 'Local storage transaction was aborted.')));
     });
   }
 
@@ -545,14 +611,15 @@
           return await writeSingleTransaction(true);
         } catch (bufferRetryErr) {
           throw new Error(
-            (bufferRetryErr && bufferRetryErr.message) ||
-              (blobWriteErr && blobWriteErr.message) ||
-              'Could not save photo to device storage.'
+            formatDbError(
+              bufferRetryErr,
+              formatDbError(blobWriteErr, 'Could not save photo to device storage.')
+            )
           );
         }
       }
     } catch (err) {
-      throw new Error((err && err.message) || 'Could not save photo to device storage.');
+      throw new Error(formatDbError(err, 'Could not save photo to device storage.'));
     }
   }
 
@@ -811,26 +878,30 @@
             resolve();
             return;
           }
-          const rec = normalizePhotoRecordFields(cursor.value);
-          let keep = true;
-          if (albumId && !rec.albumIds.includes(albumId)) keep = false;
-          if (keep && minRating > 0 && rec.rating < minRating) keep = false;
-          if (keep && flagFilter !== 'all' && rec.flag !== flagFilter) keep = false;
-          if (keep && editedOnly && !rec.hasEdits) keep = false;
-          if (keep && fileType !== 'all' && !matchesFileTypeFilter(rec.originalFormat, fileType)) keep = false;
-          if (keep && tagFilter && !rec.tags.some((t) => t.tag === tagFilter)) keep = false;
-          if (keep && searchNeedle) {
-            const nameMatch = rec.nameLower.includes(searchNeedle);
-            const tagMatch = rec.tags.some((t) => t.tag.includes(searchNeedle));
-            if (!nameMatch && !tagMatch) keep = false;
-          }
+          try {
+            const rec = normalizePhotoRecordFields(cursor.value);
+            let keep = true;
+            if (albumId && !rec.albumIds.includes(albumId)) keep = false;
+            if (keep && minRating > 0 && rec.rating < minRating) keep = false;
+            if (keep && flagFilter !== 'all' && rec.flag !== flagFilter) keep = false;
+            if (keep && editedOnly && !rec.hasEdits) keep = false;
+            if (keep && fileType !== 'all' && !matchesFileTypeFilter(rec.originalFormat, fileType)) keep = false;
+            if (keep && tagFilter && !rec.tags.some((t) => t.tag === tagFilter)) keep = false;
+            if (keep && searchNeedle) {
+              const nameMatch = rec.nameLower.includes(searchNeedle);
+              const tagMatch = rec.tags.some((t) => t.tag.includes(searchNeedle));
+              if (!nameMatch && !tagMatch) keep = false;
+            }
 
-          if (keep) {
-            matched.push(rec);
+            if (keep) {
+              matched.push(rec);
+            }
+          } catch (recErr) {
+            console.warn('Skipping unreadable photo record in queryPhotos:', recErr);
           }
           cursor.continue();
         };
-        req.onerror = () => reject(req.error || new Error('Indexed photo query failed.'));
+        req.onerror = () => reject(new Error(formatDbError(req.error, 'Indexed photo query failed.')));
       });
 
       if (!cursorMatchesSort) {
@@ -858,7 +929,7 @@
 
       return { photos: matched, totalCount };
     } catch (err) {
-      throw new Error((err && err.message) || 'Could not query saved photos.');
+      throw new Error(formatDbError(err, 'Could not query saved photos.'));
     }
   }
 
@@ -871,11 +942,17 @@
       const db = await openDatabase();
       const tx = db.transaction(STORE_PHOTOS, 'readonly');
       const items = await requestToPromise(tx.objectStore(STORE_PHOTOS).getAll());
-      return (items || [])
-        .map(normalizePhotoRecordFields)
-        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      const out = [];
+      for (let i = 0; i < (items || []).length; i += 1) {
+        try {
+          out.push(normalizePhotoRecordFields(items[i]));
+        } catch (recErr) {
+          console.warn('Skipping unreadable legacy photo record in listPhotos:', recErr);
+        }
+      }
+      return out.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     } catch (err) {
-      throw new Error((err && err.message) || 'Could not load saved photos.');
+      throw new Error(formatDbError(err, 'Could not load saved photos.'));
     }
   }
 

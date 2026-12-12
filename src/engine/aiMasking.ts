@@ -4,6 +4,7 @@ import type {
   MaskCombineOp,
   MaskItem,
 } from '../types/editor';
+import { runSyncWithQuietTfliteLogs, runWithQuietTfliteLogs } from './mediapipeQuiet';
 
 export interface AiModelProgress {
   phase: 'checking' | 'downloading' | 'initializing' | 'segmenting';
@@ -137,7 +138,9 @@ async function getWasmFileset(): Promise<unknown> {
   if (!visionWasmFilesetPromise) {
     visionWasmFilesetPromise = (async () => {
       const vision = await getVisionModule();
-      return vision.FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_BASE);
+      return runWithQuietTfliteLogs(() =>
+        vision.FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_BASE)
+      );
     })().catch((err) => {
       visionWasmFilesetPromise = null;
       throw err;
@@ -270,15 +273,17 @@ async function getImageSegmenter(
     ]);
 
     const createWithDelegate = async (delegate: 'GPU' | 'CPU') =>
-      vision.ImageSegmenter.createFromOptions(fileset as Parameters<typeof vision.ImageSegmenter.createFromOptions>[0], {
-        baseOptions: {
-          modelAssetBuffer: new Uint8Array(modelBuffer),
-          delegate,
-        },
-        runningMode: 'IMAGE',
-        outputCategoryMask: false,
-        outputConfidenceMasks: true,
-      });
+      runWithQuietTfliteLogs(() =>
+        vision.ImageSegmenter.createFromOptions(fileset as Parameters<typeof vision.ImageSegmenter.createFromOptions>[0], {
+          baseOptions: {
+            modelAssetBuffer: new Uint8Array(modelBuffer),
+            delegate,
+          },
+          runningMode: 'IMAGE',
+          outputCategoryMask: false,
+          outputConfidenceMasks: true,
+        })
+      );
 
     try {
       return await createWithDelegate('GPU');
@@ -314,16 +319,18 @@ async function getMagicTouchSegmenter(
     ]);
 
     const createWithDelegate = async (delegate: 'GPU' | 'CPU') =>
-      vision.InteractiveSegmenterLegacy.createFromOptions(
-        fileset as Parameters<typeof vision.InteractiveSegmenterLegacy.createFromOptions>[0],
-        {
-          baseOptions: {
-            modelAssetBuffer: new Uint8Array(modelBuffer),
-            delegate,
-          },
-          outputCategoryMask: false,
-          outputConfidenceMasks: true,
-        }
+      runWithQuietTfliteLogs(() =>
+        vision.InteractiveSegmenterLegacy.createFromOptions(
+          fileset as Parameters<typeof vision.InteractiveSegmenterLegacy.createFromOptions>[0],
+          {
+            baseOptions: {
+              modelAssetBuffer: new Uint8Array(modelBuffer),
+              delegate,
+            },
+            outputCategoryMask: false,
+            outputConfidenceMasks: true,
+          }
+        )
       );
 
     try {
@@ -1039,7 +1046,7 @@ export async function generateAiMaskForPhoto(options: {
       x: Math.max(0.005, Math.min(0.995, tapPoint?.x ?? 0.5)),
       y: Math.max(0.005, Math.min(0.995, tapPoint?.y ?? 0.5)),
     };
-    const res = seg.segment(canvas, { keypoint: pt });
+    const res = runSyncWithQuietTfliteLogs(() => seg.segment(canvas, { keypoint: pt }));
     try {
       const masks = res.confidenceMasks || [];
       if (masks.length > 0) {
@@ -1063,7 +1070,7 @@ export async function generateAiMaskForPhoto(options: {
       pct: 95,
       firstTimeDownload: !cachedAll,
     });
-    const res = seg.segment(canvas);
+    const res = runSyncWithQuietTfliteLogs(() => seg.segment(canvas));
     try {
       const extracted = extractSegmenterConfidenceByLabels(
         seg,
@@ -1112,7 +1119,7 @@ export async function generateAiMaskForPhoto(options: {
     let deeplabFgProb: Float32Array = new Float32Array(maskWidth * maskHeight);
     let deeplabPersonProb: Float32Array = new Float32Array(maskWidth * maskHeight);
 
-    const selfieRes = selfieSeg.segment(canvas);
+    const selfieRes = runSyncWithQuietTfliteLogs(() => selfieSeg.segment(canvas));
     try {
       const ex = extractSegmenterConfidenceByLabels(
         selfieSeg,
@@ -1133,7 +1140,7 @@ export async function generateAiMaskForPhoto(options: {
       selfieRes.close();
     }
 
-    const deeplabRes = deeplabSeg.segment(canvas);
+    const deeplabRes = runSyncWithQuietTfliteLogs(() => deeplabSeg.segment(canvas));
     try {
       const fgEx = extractSegmenterConfidenceByLabels(deeplabSeg, deeplabRes, ['__all_fg__'], true);
       if (fgEx) {
@@ -1197,7 +1204,9 @@ export async function generateAiMaskForPhoto(options: {
       if (fgArea < rawProb.length * 0.015) {
         try {
           const mtSeg = await getMagicTouchSegmenter();
-          const mtRes = mtSeg.segment(canvas, { keypoint: { x: 0.5, y: 0.5 } });
+          const mtRes = runSyncWithQuietTfliteLogs(() =>
+            mtSeg.segment(canvas, { keypoint: { x: 0.5, y: 0.5 } })
+          );
           try {
             const mtMasks = mtRes.confidenceMasks || [];
             if (mtMasks.length > 0) {

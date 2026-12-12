@@ -5,7 +5,6 @@ import {
   getBackupSaveCapabilities,
 } from '../../engine/backupService';
 import { formatCloudBytes } from '../../engine/driveSync';
-import { preloadGisScript } from '../../engine/googleAuth';
 import { LANGUAGE_OPTIONS } from '../../engine/i18n';
 import type {
   AppLanguage,
@@ -19,6 +18,12 @@ import type {
   GoogleUserProfile,
   LastBackupInfo,
 } from '../../types/editor';
+
+function lazyPreloadGisScript(): void {
+  void import('../../engine/googleAuth')
+    .then((mod) => mod.preloadGisScript())
+    .catch(() => undefined);
+}
 
 interface SettingsModalProps {
   open: boolean;
@@ -413,7 +418,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 id="google-signin-btn"
                 className="gsi-material-button"
                 disabled={cloudAuthStatus === 'signing_in'}
-                onPointerDown={() => preloadGisScript()}
+                onPointerDown={() => lazyPreloadGisScript()}
                 onClick={onGoogleSignIn}
               >
                 <span className="gsi-material-button-icon" aria-hidden="true">
@@ -476,7 +481,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     type="button"
                     id="settings-cloud-reconnect-btn"
                     className="btn btn-primary btn-compact"
-                    onPointerDown={() => preloadGisScript()}
+                    onPointerDown={() => lazyPreloadGisScript()}
                     onClick={onGoogleReconnect}
                   >
                     Reconnect
@@ -587,7 +592,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     type="button"
                     className="btn btn-secondary btn-compact"
                     onPointerDown={() => {
-                      if (cloudAuthStatus === 'needs_reconnect') preloadGisScript();
+                      if (cloudAuthStatus === 'needs_reconnect') lazyPreloadGisScript();
                     }}
                     onClick={
                       cloudAuthStatus === 'needs_reconnect'

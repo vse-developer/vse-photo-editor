@@ -251,18 +251,44 @@ export function resolvePhotoMimeType(
   fileName: string,
   bytesOrBuffer: Uint8Array | ArrayBuffer | ArrayBufferView | null = null
 ): string {
-  const cleanHint = String(mimeTypeHint || '').trim();
-  if (cleanHint && cleanHint.toLowerCase() !== 'application/octet-stream') {
-    return cleanHint;
-  }
+  const fmt = String(detectedFormat || '').trim().toLowerCase();
+  const mimeMap: Record<string, string> = {
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    png: 'image/png',
+    webp: 'image/webp',
+    gif: 'image/gif',
+    bmp: 'image/bmp',
+    tif: 'image/tiff',
+    tiff: 'image/tiff',
+    heic: 'image/heic',
+    heif: 'image/heif',
+    avif: 'image/avif',
+    psd: 'image/vnd.adobe.photoshop',
+    dng: 'image/x-adobe-dng',
+    cr2: 'image/x-canon-cr2',
+    cr3: 'image/x-canon-cr3',
+    nef: 'image/x-nikon-nef',
+    arw: 'image/x-sony-arw',
+    raf: 'image/x-fuji-raf',
+    orf: 'image/x-olympus-orf',
+    rw2: 'image/x-panasonic-rw2',
+  };
 
+  // Detect real format from magic bytes BEFORE trusting browser/OS MIME hints or filename extensions,
+  // because Android gallery pickers sometimes supply generic or inaccurate file.type values.
   if (bytesOrBuffer) {
     const u8 =
       bytesOrBuffer instanceof Uint8Array
         ? bytesOrBuffer
-        : new Uint8Array(
-            bytesOrBuffer instanceof ArrayBuffer ? bytesOrBuffer : bytesOrBuffer.buffer
-          );
+        : bytesOrBuffer instanceof ArrayBuffer
+          ? new Uint8Array(bytesOrBuffer)
+          : new Uint8Array(
+              bytesOrBuffer.buffer,
+              bytesOrBuffer.byteOffset,
+              bytesOrBuffer.byteLength
+            );
+
     if (u8.length >= 3 && u8[0] === 0xff && u8[1] === 0xd8 && u8[2] === 0xff) {
       return 'image/jpeg';
     }
@@ -295,36 +321,57 @@ export function resolvePhotoMimeType(
     if (u8.length >= 4 && u8[0] === 0x47 && u8[1] === 0x49 && u8[2] === 0x46 && u8[3] === 0x38) {
       return 'image/gif';
     }
+    if (u8.length >= 2 && u8[0] === 0x42 && u8[1] === 0x4d) {
+      return 'image/bmp';
+    }
+    if (u8.length >= 4 && u8[0] === 0x38 && u8[1] === 0x42 && u8[2] === 0x50 && u8[3] === 0x53) {
+      return 'image/vnd.adobe.photoshop';
+    }
+    if (u8.length >= 12 && u8[4] === 0x66 && u8[5] === 0x74 && u8[6] === 0x79 && u8[7] === 0x70) {
+      const scanEnd = Math.min(u8.length, 64);
+      const readBox = (off: number) =>
+        String.fromCharCode(u8[off], u8[off + 1], u8[off + 2], u8[off + 3]).toLowerCase();
+      const brands: string[] = [readBox(8)];
+      for (let off = 16; off + 4 <= scanEnd; off += 4) {
+        brands.push(readBox(off));
+      }
+      if (brands.some((b) => b === 'crx ' || b === 'cr3 ')) return 'image/x-canon-cr3';
+      if (brands.some((b) => b === 'avif' || b === 'avis')) return 'image/avif';
+      if (
+        brands.some((b) =>
+          ['heic', 'heix', 'hevc', 'hevx', 'heif', 'heim', 'heis', 'hevm', 'hevs', 'mif1', 'msf1'].includes(
+            b
+          )
+        )
+      ) {
+        return 'image/heic';
+      }
+    }
     if (
       u8.length >= 4 &&
       ((u8[0] === 0x49 && u8[1] === 0x49 && u8[2] === 0x2a && u8[3] === 0x00) ||
         (u8[0] === 0x4d && u8[1] === 0x4d && u8[2] === 0x00 && u8[3] === 0x2a))
     ) {
+      // TIFF-container RAW formats (DNG, CR2, NEF, ARW, ORF, RW2) share TIFF headers
+      if (fmt && mimeMap[fmt]) {
+        return mimeMap[fmt];
+      }
       return 'image/tiff';
-    }
-    if (u8.length >= 4 && u8[0] === 0x38 && u8[1] === 0x42 && u8[2] === 0x50 && u8[3] === 0x53) {
-      return 'image/vnd.adobe.photoshop';
     }
   }
 
-  const fmt = String(detectedFormat || '').trim().toLowerCase();
+  if (fmt && mimeMap[fmt]) {
+    return mimeMap[fmt];
+  }
+
+  const cleanHint = String(mimeTypeHint || '').trim();
+  const hintLower = cleanHint.toLowerCase();
+  if (cleanHint && hintLower !== 'application/octet-stream' && hintLower !== 'image/*') {
+    return cleanHint;
+  }
+
   const extMatch = String(fileName || '').trim().toLowerCase().match(/\.([a-z0-9]+)$/);
   const ext = fmt || (extMatch ? extMatch[1] : '');
-  const mimeMap: Record<string, string> = {
-    jpg: 'image/jpeg',
-    jpeg: 'image/jpeg',
-    png: 'image/png',
-    webp: 'image/webp',
-    gif: 'image/gif',
-    bmp: 'image/bmp',
-    tif: 'image/tiff',
-    tiff: 'image/tiff',
-    heic: 'image/heic',
-    heif: 'image/heif',
-    avif: 'image/avif',
-    psd: 'image/vnd.adobe.photoshop',
-    dng: 'image/x-adobe-dng',
-  };
   if (mimeMap[ext]) return mimeMap[ext];
   if (ext) return `image/${ext}`;
   return 'image/jpeg';
@@ -344,8 +391,10 @@ export async function copyPhotoSourceToMemory(
   const detectedFormat = options.format || '';
   let buffer: ArrayBuffer | null = null;
 
+  // Read binary data into an isolated in-memory ArrayBuffer immediately so temporary
+  // Android/mobile file-picker permissions expiring cannot cause NotReadableError/InvalidBlob.
   if (options.preCopiedBuffer instanceof ArrayBuffer) {
-    buffer = options.preCopiedBuffer;
+    buffer = options.preCopiedBuffer.slice(0);
   } else if (options.preCopiedBuffer && ArrayBuffer.isView(options.preCopiedBuffer)) {
     buffer = options.preCopiedBuffer.buffer.slice(
       options.preCopiedBuffer.byteOffset,
@@ -381,6 +430,7 @@ export async function copyPhotoSourceToMemory(
     fileName,
     buffer
   );
+  // Always construct a fresh Blob backed by the copied in-memory ArrayBuffer
   const blob = new Blob([buffer], { type: mimeType });
   return {
     buffer,

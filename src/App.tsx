@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   VseAdjustmentEngine,
   curveUtils,
@@ -98,13 +98,7 @@ import {
   computeRawDaylightOffset,
   solveTemperatureTintForNeutralRgb,
 } from './engine/autoTone';
-import {
-  HISTOGRAM_DRAG_THROTTLE_MS,
-  computeHistogramFromCanvas,
-  drawHistogramGraph,
-  renderClippingOverlay,
-  type HistogramBinsData,
-} from './engine/histogram';
+import type { HistogramBinsData } from './engine/histogram';
 import {
   type DecodedImageSource,
   computeDetailRadiusScale,
@@ -206,14 +200,6 @@ import {
   processRetouchIfEnabled,
   stampRetouchBrushSegment,
 } from './engine/retouch';
-import { MAX_TEXT_LAYERS, ensureBundledFontsLoaded } from './engine/textFonts';
-import {
-  drawTextLayersOnFramedCanvas,
-  drawTextOverlayCanvas,
-  getTextCornerHandlePosition,
-  hitTestTextCornerHandle,
-  hitTestTextLayerBody,
-} from './engine/textRenderer';
 import type {
   AiMask,
   AiMaskType,
@@ -276,7 +262,7 @@ import {
 
 import { SplashScreen } from './components/SplashScreen';
 import { Toast } from './components/Toast';
-import { LibraryView } from './components/library/LibraryView';
+import { LibraryView, type ImportNoticeItem } from './components/library/LibraryView';
 import { EditorView } from './components/editor/EditorView';
 import { type RightToolSectionKey } from './components/editor/DesktopRightPanel';
 import { QuickPanel } from './components/panels/QuickPanel';
@@ -313,54 +299,314 @@ import { BatchEditsModal } from './components/modals/BatchEditsModal';
 import { BackupProgressModal } from './components/modals/BackupProgressModal';
 import { BackupSavePromptModal } from './components/modals/BackupSavePromptModal';
 import { TextEditModal } from './components/modals/TextEditModal';
-import { TutorialOverlay } from './components/modals/TutorialOverlay';
 import { ShortcutsModal } from './components/modals/ShortcutsModal';
 import type { LibraryScanStateUi } from './components/library/LibraryOrgToolbar';
-import {
-  type ContentTagModelProgress,
-  addCustomPhotoTag,
-  collectTopLibraryTags,
-  mergeAutoAndCustomTags,
-  normalizePhotoTags,
-  removePhotoTag,
-  runBackgroundLibraryTagScan,
-  scanPhotoBlobForContentTags,
-} from './engine/contentTagging';
+import type { ContentTagModelProgress, LibraryTagCount } from './engine/contentTagging';
 import {
   analyzePhotoForAdaptivePresets,
   rankAdaptivePresets,
 } from './engine/adaptivePresets';
-import {
-  TUTORIAL_DONE_STORAGE_KEY,
-  TUTORIAL_STEPS,
-} from './engine/tutorialData';
-import {
-  clearMemoryAccessToken,
-  getMemoryTokenExpiresAt,
-  getValidMemoryAccessToken,
-  loadPersistedAccountState,
-  requestGoogleAccessToken,
-  signOutAndRevokeGoogleToken,
-} from './engine/googleAuth';
-import {
-  type CloudDeletedPhotoEntry,
-  DriveApiError,
-  type DriveFileMeta,
-  deleteAllAppDataFiles,
-  downloadCloudOriginalToLocal,
-  fetchCloudStorageUsage,
-  isWifiReadyForUpload,
-  listAppDataFiles,
-  syncLibraryMetadataWithDrive,
-  uploadOriginalPhotoResumable,
-} from './engine/driveSync';
+import type { TutorialStepDef } from './engine/tutorialData';
+import type { CloudDeletedPhotoEntry, DriveFileMeta } from './engine/driveSync';
 import type {
   CloudAuthStatus,
   CloudStorageUsage,
   CloudSyncPhase,
   CloudTransferProgress,
   GoogleUserProfile,
+  PhotoTagItem,
 } from './types/editor';
+
+// Lazy-loaded optional modules so failures or startup overhead in Tutorial, Google Sign-In/Drive,
+// custom Text fonts, Histogram, or AI auto-tagging never block core photo import or editing.
+const LazyTutorialOverlay = lazy(() =>
+  import('./components/modals/TutorialOverlay').then((m) => ({ default: m.TutorialOverlay }))
+);
+
+const HISTOGRAM_DRAG_THROTTLE_MS = 95;
+const FALLBACK_MAX_TEXT_LAYERS = 20;
+const TUTORIAL_DONE_STORAGE_KEY = 'vse_tutorial_done';
+const GOOGLE_ACCOUNT_STORAGE_KEY = 'vse_google_account_v1';
+
+type GoogleAuthModule = typeof import('./engine/googleAuth');
+type DriveSyncModule = typeof import('./engine/driveSync');
+type HistogramModule = typeof import('./engine/histogram');
+type ContentTaggingModule = typeof import('./engine/contentTagging');
+type TextFontsModule = typeof import('./engine/textFonts');
+type TextRendererModule = typeof import('./engine/textRenderer');
+
+let cachedGoogleAuthPromise: Promise<GoogleAuthModule> | null = null;
+let cachedDriveSyncPromise: Promise<DriveSyncModule> | null = null;
+let cachedHistogramPromise: Promise<HistogramModule> | null = null;
+let cachedContentTaggingPromise: Promise<ContentTaggingModule> | null = null;
+let cachedTutorialStepsPromise: Promise<TutorialStepDef[]> | null = null;
+let cachedTextModulesPromise: Promise<{ fonts: TextFontsModule; renderer: TextRendererModule }> | null =
+  null;
+
+function loadGoogleAuthModule(): Promise<GoogleAuthModule> {
+  if (!cachedGoogleAuthPromise) {
+    cachedGoogleAuthPromise = import('./engine/googleAuth').catch((err) => {
+      cachedGoogleAuthPromise = null;
+      throw err;
+    });
+  }
+  return cachedGoogleAuthPromise;
+}
+
+function loadDriveSyncModule(): Promise<DriveSyncModule> {
+  if (!cachedDriveSyncPromise) {
+    cachedDriveSyncPromise = import('./engine/driveSync').catch((err) => {
+      cachedDriveSyncPromise = null;
+      throw err;
+    });
+  }
+  return cachedDriveSyncPromise;
+}
+
+function loadHistogramModule(): Promise<HistogramModule> {
+  if (!cachedHistogramPromise) {
+    cachedHistogramPromise = import('./engine/histogram').catch((err) => {
+      cachedHistogramPromise = null;
+      throw err;
+    });
+  }
+  return cachedHistogramPromise;
+}
+
+function loadContentTaggingModule(): Promise<ContentTaggingModule> {
+  if (!cachedContentTaggingPromise) {
+    cachedContentTaggingPromise = import('./engine/contentTagging').catch((err) => {
+      cachedContentTaggingPromise = null;
+      throw err;
+    });
+  }
+  return cachedContentTaggingPromise;
+}
+
+function loadTutorialSteps(): Promise<TutorialStepDef[]> {
+  if (!cachedTutorialStepsPromise) {
+    cachedTutorialStepsPromise = import('./engine/tutorialData')
+      .then((m) => m.TUTORIAL_STEPS)
+      .catch((err) => {
+        cachedTutorialStepsPromise = null;
+        throw err;
+      });
+  }
+  return cachedTutorialStepsPromise;
+}
+
+function loadTextModules(): Promise<{ fonts: TextFontsModule; renderer: TextRendererModule }> {
+  if (!cachedTextModulesPromise) {
+    cachedTextModulesPromise = Promise.all([
+      import('./engine/textFonts'),
+      import('./engine/textRenderer'),
+    ])
+      .then(([fonts, renderer]) => ({ fonts, renderer }))
+      .catch((err) => {
+        cachedTextModulesPromise = null;
+        throw err;
+      });
+  }
+  return cachedTextModulesPromise;
+}
+
+function readPersistedCloudAccountSafe(): {
+  connected: boolean;
+  profile: GoogleUserProfile | null;
+} {
+  try {
+    const raw = localStorage.getItem(GOOGLE_ACCOUNT_STORAGE_KEY);
+    if (!raw) return { connected: false, profile: null };
+    const parsed = JSON.parse(raw) as {
+      connected?: boolean;
+      profile?: { name?: string; email?: string; picture?: string };
+    };
+    if (!parsed || !parsed.connected) return { connected: false, profile: null };
+    const profile = parsed.profile
+      ? {
+          name: String(parsed.profile.name || ''),
+          email: String(parsed.profile.email || ''),
+          picture: String(parsed.profile.picture || ''),
+        }
+      : null;
+    return { connected: true, profile };
+  } catch {
+    return { connected: false, profile: null };
+  }
+}
+
+function formatBytesLabel(bytes: number): string {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatDetailedError(err: unknown, fallback = 'Unknown error'): string {
+  if (err && typeof err === 'object') {
+    const rec = err as { name?: unknown; message?: unknown };
+    const name = typeof rec.name === 'string' && rec.name ? rec.name : '';
+    const msg = typeof rec.message === 'string' && rec.message ? rec.message : '';
+    if (name && msg && name !== 'Error' && !msg.startsWith(name)) {
+      return `${name}: ${msg}`;
+    }
+    if (msg) return msg;
+    if (name) return name;
+  }
+  if (typeof err === 'string' && err.trim()) return err.trim();
+  return fallback;
+}
+
+// Delay revoking replaced blob: URLs briefly so in-flight <img>/thumbnail paints finish first.
+function revokeObjectUrlDeferred(url: string | null | undefined): void {
+  if (!url || !url.startsWith('blob:')) return;
+  try {
+    window.setTimeout(() => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // ignore
+      }
+    }, 1500);
+  } catch {
+    // ignore
+  }
+}
+
+function normalizePhotoTagsSafe(tags: unknown): PhotoTagItem[] {
+  if (!Array.isArray(tags)) return [];
+  const out: PhotoTagItem[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < tags.length; i += 1) {
+    const item = tags[i];
+    const tag =
+      typeof item === 'string'
+        ? item.trim().toLowerCase()
+        : item && typeof item === 'object' && typeof (item as { tag?: unknown }).tag === 'string'
+          ? String((item as { tag: string }).tag)
+              .trim()
+              .toLowerCase()
+          : '';
+    if (!tag || seen.has(tag)) continue;
+    seen.add(tag);
+    const rawConf =
+      item && typeof item === 'object' && typeof (item as { confidence?: unknown }).confidence === 'number'
+        ? (item as { confidence: number }).confidence
+        : 0.9;
+    const source =
+      item && typeof item === 'object' && (item as { source?: unknown }).source === 'custom'
+        ? 'custom'
+        : 'auto';
+    out.push({ tag, confidence: rawConf, source });
+  }
+  return out;
+}
+
+function collectTopLibraryTagsSafe(photos: PhotoRecord[], limit = 14): LibraryTagCount[] {
+  const counts = new Map<string, number>();
+  for (let i = 0; i < photos.length; i += 1) {
+    const tags = normalizePhotoTagsSafe(photos[i]?.tags);
+    const seenInPhoto = new Set<string>();
+    for (let j = 0; j < tags.length; j += 1) {
+      const t = tags[j].tag;
+      if (!t || seenInPhoto.has(t)) continue;
+      seenInPhoto.add(t);
+      counts.set(t, (counts.get(t) || 0) + 1);
+    }
+  }
+  return Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, limit)
+    .map(([tag, count]) => ({ tag, count }));
+}
+
+function mergeSessionPhotosWithList(
+  dbPhotos: PhotoRecord[],
+  sessionEntries: Map<string, { record: PhotoRecord; originalBlob: Blob; thumbnailBlob: Blob | null }>
+): PhotoRecord[] {
+  if (sessionEntries.size === 0) return dbPhotos;
+  const byId = new Map<string, PhotoRecord>();
+  dbPhotos.forEach((p) => byId.set(p.id, p));
+  sessionEntries.forEach(({ record }) => {
+    if (!byId.has(record.id)) {
+      byId.set(record.id, record);
+    }
+  });
+  return Array.from(byId.values());
+}
+
+function filterAndSortPhotosInMemory(
+  photos: PhotoRecord[],
+  queryOpts: {
+    albumId?: string | null;
+    search?: string;
+    sortBy?: LibrarySortBy;
+    minRating?: number;
+    flag?: PhotoFlag | 'all';
+    editedOnly?: boolean;
+    fileType?: LibraryFilters['fileType'];
+    tag?: string | null;
+  }
+): PhotoRecord[] {
+  const rawSet = new Set(['dng', 'cr2', 'cr3', 'nef', 'arw', 'raf', 'orf', 'rw2']);
+  const q = String(queryOpts.search || '').trim().toLowerCase();
+  const minRating = Number(queryOpts.minRating) || 0;
+  const flag = queryOpts.flag || 'all';
+  const editedOnly = Boolean(queryOpts.editedOnly);
+  const fileType = queryOpts.fileType || 'all';
+  const tagFilter = queryOpts.tag ? String(queryOpts.tag).trim().toLowerCase() : '';
+  const albumId = queryOpts.albumId || null;
+
+  const filtered = photos.filter((p) => {
+    if (albumId && (!Array.isArray(p.albumIds) || !p.albumIds.includes(albumId))) return false;
+    if (minRating > 0 && (Number(p.rating) || 0) < minRating) return false;
+    if (flag !== 'all' && (p.flag || 'none') !== flag) return false;
+    if (editedOnly && !p.hasEdits) return false;
+    if (fileType !== 'all') {
+      const fmt = String(p.originalFormat || '').toLowerCase();
+      if (fileType === 'raw') {
+        if (!rawSet.has(fmt)) return false;
+      } else if (fileType === 'heic') {
+        if (fmt !== 'heic' && fmt !== 'heif' && fmt !== 'avif') return false;
+      } else if (fileType === 'tiff') {
+        if (fmt !== 'tiff' && fmt !== 'tif') return false;
+      } else if (fmt !== fileType) {
+        return false;
+      }
+    }
+    if (tagFilter) {
+      const tags = normalizePhotoTagsSafe(p.tags);
+      if (!tags.some((t) => t.tag === tagFilter)) return false;
+    }
+    if (q) {
+      const nameMatch = String(p.name || '').toLowerCase().includes(q);
+      const tagMatch = normalizePhotoTagsSafe(p.tags).some((t) => t.tag.includes(q));
+      if (!nameMatch && !tagMatch) return false;
+    }
+    return true;
+  });
+
+  const sortBy = queryOpts.sortBy || 'date_imported_desc';
+  filtered.sort((a, b) => {
+    switch (sortBy) {
+      case 'date_taken_desc':
+        return (b.dateTaken || b.createdAt || 0) - (a.dateTaken || a.createdAt || 0);
+      case 'date_taken_asc':
+        return (a.dateTaken || a.createdAt || 0) - (b.dateTaken || b.createdAt || 0);
+      case 'rating_desc':
+        return (b.rating || 0) - (a.rating || 0) || (b.createdAt || 0) - (a.createdAt || 0);
+      case 'name_asc':
+        return String(a.name || '').localeCompare(String(b.name || ''));
+      case 'date_imported_asc':
+        return (a.createdAt || 0) - (b.createdAt || 0);
+      case 'date_imported_desc':
+      default:
+        return (b.createdAt || 0) - (a.createdAt || 0);
+    }
+  });
+  return filtered;
+}
 
 const CLOUD_LAST_SYNCED_KEY = 'vse_cloud_last_synced_v1';
 const CLOUD_DELETED_LOG_KEY = 'vse_cloud_deleted_v1';
@@ -578,8 +824,9 @@ const DEFAULT_FILTERS: LibraryFilters = {
   tag: null,
 };
 
+// Broad accept list so Android gallery pickers show photos without hiding images
 const FILE_IMPORT_ACCEPT =
-  'image/*,.dng,.cr2,.cr3,.nef,.arw,.raf,.orf,.rw2,.pef,.srw,.raw,.psd,.tif,.tiff,.heic,.heif,.webp,.avif';
+  'image/*,.heic,.heif,.avif,.webp,.tif,.tiff,.psd,.dng,.cr2,.cr3,.nef,.arw,.raf,.orf,.rw2';
 
 type PendingToolBaselines = {
   crop: CropState;
@@ -839,6 +1086,14 @@ export const App: React.FC = () => {
   const [selectedPhotoIds, setSelectedPhotoIds] = useState<Set<string>>(new Set());
   const [thumbUrls, setThumbUrls] = useState<Map<string, string>>(new Map());
   const thumbUrlsRef = useRef<Map<string, string>>(new Map());
+  // In-memory session fallback when IndexedDB fails (QuotaExceededError, private browsing, etc.)
+  const sessionPhotosRef = useRef<
+    Map<string, { record: PhotoRecord; originalBlob: Blob; thumbnailBlob: Blob | null }>
+  >(new Map());
+  const [importNotices, setImportNotices] = useState<ImportNoticeItem[]>([]);
+  const histogramModRef = useRef<HistogramModule | null>(null);
+  const textModsRef = useRef<{ fonts: TextFontsModule; renderer: TextRendererModule } | null>(null);
+  const tutorialStepsRef = useRef<TutorialStepDef[] | null>(null);
 
   // ---- Content Tagging (Search by Content), Photo Info & Adaptive Presets state ----
   const [libraryScanState, setLibraryScanState] = useState<LibraryScanStateUi>({
@@ -877,7 +1132,7 @@ export const App: React.FC = () => {
   const [backupReminderDismissed, setBackupReminderDismissed] = useState(false);
 
   // ---- Optional Google Drive Cloud Backup state (tokens stay strictly in memory) ----
-  const initialCloudAccount = useMemo(() => loadPersistedAccountState(), []);
+  const initialCloudAccount = useMemo(() => readPersistedCloudAccountSafe(), []);
   const [cloudConnected, setCloudConnected] = useState<boolean>(initialCloudAccount.connected);
   const [cloudAuthStatus, setCloudAuthStatus] = useState<CloudAuthStatus>(
     initialCloudAccount.connected ? 'connected' : 'signed_out'
@@ -1445,8 +1700,35 @@ export const App: React.FC = () => {
       const targetSort = overrides?.sortBy !== undefined ? overrides.sortBy : sortBy;
       const targetFilters = overrides?.filters !== undefined ? overrides.filters : filters;
 
+      const syncThumbUrls = (records: PhotoRecord[]) => {
+        const prevMap = thumbUrlsRef.current;
+        const nextMap = new Map<string, string>();
+        const activeIds = new Set(records.map((p) => p.id));
+
+        prevMap.forEach((url, id) => {
+          if (!activeIds.has(id)) {
+            revokeObjectUrlDeferred(url);
+          }
+        });
+
+        records.forEach((p) => {
+          const existing = prevMap.get(p.id);
+          if (p.thumbnailBlob) {
+            if (existing) {
+              nextMap.set(p.id, existing);
+            } else {
+              nextMap.set(p.id, URL.createObjectURL(p.thumbnailBlob));
+            }
+          } else if (existing) {
+            revokeObjectUrlDeferred(existing);
+          }
+        });
+        thumbUrlsRef.current = nextMap;
+        setThumbUrls(nextMap);
+      };
+
       try {
-        const [allList, queryRes, albumList] = await Promise.all([
+        const [allListRaw, queryRes, albumList] = await Promise.all([
           storageDb.listPhotos(),
           storageDb.queryPhotos({
             albumId: targetAlbum,
@@ -1461,39 +1743,45 @@ export const App: React.FC = () => {
           storageDb.listAlbums(),
         ]);
 
-        setAllPhotos(allList);
-        setFilteredPhotos(queryRes.photos);
-        setTotalPhotoCount(queryRes.totalCount);
+        const mergedAll = mergeSessionPhotosWithList(allListRaw, sessionPhotosRef.current);
+        let mergedFiltered = queryRes.photos;
+        let mergedTotal = queryRes.totalCount;
+        if (sessionPhotosRef.current.size > 0) {
+          mergedFiltered = filterAndSortPhotosInMemory(mergedAll, {
+            albumId: targetAlbum,
+            search: targetSearch,
+            sortBy: targetSort,
+            minRating: targetFilters.minRating,
+            flag: targetFilters.flag,
+            editedOnly: targetFilters.editedOnly,
+            fileType: targetFilters.fileType,
+            tag: targetFilters.tag,
+          });
+          mergedTotal = mergedAll.length;
+        }
+
+        setAllPhotos(mergedAll);
+        setFilteredPhotos(mergedFiltered);
+        setTotalPhotoCount(mergedTotal);
         setAlbums(albumList);
-
-        // Refresh thumbnail ObjectURLs
-        const prevMap = thumbUrlsRef.current;
-        const nextMap = new Map<string, string>();
-        const activeIds = new Set(allList.map((p) => p.id));
-
-        prevMap.forEach((url, id) => {
-          if (!activeIds.has(id)) {
-            URL.revokeObjectURL(url);
-          }
-        });
-
-        allList.forEach((p) => {
-          const existing = prevMap.get(p.id);
-          if (p.thumbnailBlob) {
-            if (existing) {
-              // Keep existing if already created unless photo changed
-              nextMap.set(p.id, existing);
-            } else {
-              nextMap.set(p.id, URL.createObjectURL(p.thumbnailBlob));
-            }
-          } else if (existing) {
-            URL.revokeObjectURL(existing);
-          }
-        });
-        thumbUrlsRef.current = nextMap;
-        setThumbUrls(nextMap);
+        syncThumbUrls(mergedAll);
       } catch (err) {
-        console.warn('Could not refresh library:', err);
+        console.warn('Could not refresh library from IndexedDB, using session fallback:', err);
+        const sessionAll = Array.from(sessionPhotosRef.current.values()).map((e) => e.record);
+        const sessionFiltered = filterAndSortPhotosInMemory(sessionAll, {
+          albumId: targetAlbum,
+          search: targetSearch,
+          sortBy: targetSort,
+          minRating: targetFilters.minRating,
+          flag: targetFilters.flag,
+          editedOnly: targetFilters.editedOnly,
+          fileType: targetFilters.fileType,
+          tag: targetFilters.tag,
+        });
+        setAllPhotos(sessionAll);
+        setFilteredPhotos(sessionFiltered);
+        setTotalPhotoCount(sessionAll.length);
+        syncThumbUrls(sessionAll);
       }
     },
     [activeAlbumId, searchQuery, sortBy, filters]
@@ -1503,7 +1791,7 @@ export const App: React.FC = () => {
     const nextMap = new Map(thumbUrlsRef.current);
     const oldUrl = nextMap.get(photoId);
     if (oldUrl) {
-      URL.revokeObjectURL(oldUrl);
+      revokeObjectUrlDeferred(oldUrl);
       nextMap.delete(photoId);
     }
     if (blob) {
@@ -1561,7 +1849,14 @@ export const App: React.FC = () => {
   const ensureValidCloudToken = useCallback(async (): Promise<string | null> => {
     if (!cloudConnectedRef.current) return null;
 
-    const existing = getValidMemoryAccessToken();
+    let googleAuth: GoogleAuthModule;
+    try {
+      googleAuth = await loadGoogleAuthModule();
+    } catch {
+      return null;
+    }
+
+    const existing = googleAuth.getValidMemoryAccessToken();
     if (existing) {
       return existing;
     }
@@ -1574,7 +1869,7 @@ export const App: React.FC = () => {
       return null;
     }
 
-    const quietRes = await requestGoogleAccessToken({
+    const quietRes = await googleAuth.requestGoogleAccessToken({
       interactive: false,
       loginHint: cloudProfileRef.current?.email || undefined,
     });
@@ -1611,26 +1906,23 @@ export const App: React.FC = () => {
         window.clearTimeout(cloudExpiryTimerRef.current);
         cloudExpiryTimerRef.current = null;
       }
-      const expiresAt = getMemoryTokenExpiresAt();
-      if (!expiresAt || !cloudConnectedRef.current) return;
-      const delayMs = Math.max(15_000, expiresAt - Date.now() - 120_000);
-      cloudExpiryTimerRef.current = window.setTimeout(() => {
-        cloudExpiryTimerRef.current = null;
-        if (cloudConnectedRef.current && navigator.onLine !== false) {
-          void ensureValidCloudToken();
-        }
-      }, delayMs);
+      if (!cloudConnectedRef.current) return;
+      void loadGoogleAuthModule()
+        .then((googleAuth) => {
+          const expiresAt = googleAuth.getMemoryTokenExpiresAt();
+          if (!expiresAt || !cloudConnectedRef.current) return;
+          const delayMs = Math.max(15_000, expiresAt - Date.now() - 120_000);
+          cloudExpiryTimerRef.current = window.setTimeout(() => {
+            cloudExpiryTimerRef.current = null;
+            if (cloudConnectedRef.current && navigator.onLine !== false) {
+              void ensureValidCloudToken();
+            }
+          }, delayMs);
+        })
+        .catch(() => undefined);
     };
   }, [ensureValidCloudToken]);
 
-  /**
-   * Serialized Drive appDataFolder sync:
-   * - Syncs `library.json` (photos metadata/edits/rating/flag/albums/snapshots, presets, settings)
-   *   using newest `updated_at` per photo.
-   * - Refreshes app cloud usage + Drive free space.
-   * - If "Back up original photos" is ON (and Wi-Fi policy allows), uploads missing originals
-   *   one at a time using resumable upload (skipping same photo_id + size).
-   */
   const runCloudSync = useCallback(
     async (opts: { manual?: boolean; retryAttempt?: number } = {}) => {
       if (!cloudConnectedRef.current) return;
@@ -1650,9 +1942,11 @@ export const App: React.FC = () => {
       setCloudSyncPhase('syncing_library');
 
       let terminalPhase: CloudSyncPhase = 'idle';
+      let driveMod: DriveSyncModule | null = null;
+      let authMod: GoogleAuthModule | null = null;
 
       try {
-        // Ensure pending IndexedDB auto-saves finish before exporting library.json
+        [driveMod, authMod] = await Promise.all([loadDriveSyncModule(), loadGoogleAuthModule()]);
         await autoSaveChainRef.current.catch(() => undefined);
 
         const accessToken = await ensureValidCloudToken();
@@ -1662,8 +1956,8 @@ export const App: React.FC = () => {
           return;
         }
 
-        const driveFiles = await listAppDataFiles(accessToken);
-        const syncResult = await syncLibraryMetadataWithDrive({
+        const driveFiles = await driveMod.listAppDataFiles(accessToken);
+        const syncResult = await driveMod.syncLibraryMetadataWithDrive({
           accessToken,
           localSettings: settingsRef.current,
           localPresets: userPresetsRef.current,
@@ -1689,7 +1983,6 @@ export const App: React.FC = () => {
 
         if (syncResult.changedLocal) {
           await refreshLibrary();
-          // Refresh open editor metadata if another device updated rating/flag/snapshots
           const openMeta = activePhotoMetaRef.current;
           if (openMeta) {
             const refreshed = await storageDb.getPhoto(openMeta.id);
@@ -1704,12 +1997,11 @@ export const App: React.FC = () => {
         setCloudLastSyncedAt(nowTs);
         saveCloudLastSyncedAt(nowTs);
 
-        const initialUsage = await fetchCloudStorageUsage(accessToken, latestFiles);
+        const initialUsage = await driveMod.fetchCloudStorageUsage(accessToken, latestFiles);
         setCloudUsage(initialUsage);
 
-        // Optional original photo uploads (off by default, Wi-Fi only on by default)
         if (settingsRef.current.cloudBackupOriginals) {
-          if (!isWifiReadyForUpload(settingsRef.current.cloudWifiOnly)) {
+          if (!driveMod.isWifiReadyForUpload(settingsRef.current.cloudWifiOnly)) {
             terminalPhase = 'waiting_wifi';
           } else {
             const [photosList, localOriginalIds] = await Promise.all([
@@ -1724,7 +2016,6 @@ export const App: React.FC = () => {
               if (p.cloudOnly || !localOriginalIds.has(p.id)) return false;
               const existing = remoteByName.get(p.id);
               const expectedSize = Number(p.originalSize) || 0;
-              // Skip photos already uploaded with matching photo_id and byte size
               if (existing && expectedSize > 0 && Number(existing.size) === expectedSize) {
                 return false;
               }
@@ -1738,7 +2029,7 @@ export const App: React.FC = () => {
 
               for (let i = 0; i < uploadQueue.length; i += 1) {
                 if (controller.signal.aborted) break;
-                if (!isWifiReadyForUpload(settingsRef.current.cloudWifiOnly)) {
+                if (!driveMod.isWifiReadyForUpload(settingsRef.current.cloudWifiOnly)) {
                   terminalPhase = 'waiting_wifi';
                   break;
                 }
@@ -1765,7 +2056,7 @@ export const App: React.FC = () => {
                   pct: Math.round((i / uploadQueue.length) * 100),
                 });
 
-                const uploadedMeta = await uploadOriginalPhotoResumable({
+                const uploadedMeta = await driveMod.uploadOriginalPhotoResumable({
                   accessToken,
                   photo: fullPhoto,
                   existingFile: existingRemote,
@@ -1791,16 +2082,16 @@ export const App: React.FC = () => {
                 cloudDriveFilesRef.current = latestFiles;
                 remoteByName.set(uploadedMeta.name, uploadedMeta);
 
-                const updatedUsage = await fetchCloudStorageUsage(accessToken, latestFiles);
+                const updatedUsage = await driveMod.fetchCloudStorageUsage(accessToken, latestFiles);
                 setCloudUsage(updatedUsage);
               }
             }
           }
         }
       } catch (err) {
-        if (err instanceof DriveApiError) {
+        if (driveMod && err instanceof driveMod.DriveApiError) {
           if (err.code === 'token_expired') {
-            clearMemoryAccessToken();
+            authMod?.clearMemoryAccessToken();
             if ((opts.retryAttempt || 0) === 0) {
               cloudSyncInFlightRef.current = false;
               cloudAbortControllerRef.current = null;
@@ -1849,9 +2140,6 @@ export const App: React.FC = () => {
     [ensureValidCloudToken, getEngine, previewRefEdge, refreshLibrary]
   );
 
-  /**
-   * Schedules a background Drive sync (~3s after edits finish) whenever signed in.
-   */
   const scheduleCloudSync = useCallback(
     (delayMs = 3000) => {
       if (!cloudConnectedRef.current) return;
@@ -1869,56 +2157,77 @@ export const App: React.FC = () => {
   const handleGoogleSignIn = useCallback(async () => {
     setCloudAuthStatus('signing_in');
     setCloudError(null);
-    const res = await requestGoogleAccessToken({ interactive: true });
-    if (!res.ok) {
-      setCloudAuthStatus('signed_out');
-      if (res.reason !== 'cancelled') {
-        const msg = res.message || 'Could not sign in with Google.';
-        setCloudError(msg);
-        showErrorToast(msg);
+    try {
+      const googleAuth = await loadGoogleAuthModule();
+      const res = await googleAuth.requestGoogleAccessToken({ interactive: true });
+      if (!res.ok) {
+        setCloudAuthStatus('signed_out');
+        if (res.reason !== 'cancelled') {
+          const msg = res.message || 'Could not sign in with Google.';
+          setCloudError(msg);
+          showErrorToast(msg);
+        }
+        return;
       }
-      return;
-    }
 
-    setCloudConnected(true);
-    cloudConnectedRef.current = true;
-    setCloudAuthStatus('connected');
-    if (res.profile) setCloudProfile(res.profile);
-    scheduleTokenRefreshRef.current();
-    showToast('Signed in with Google');
-    void runCloudSync({ manual: true });
+      setCloudConnected(true);
+      cloudConnectedRef.current = true;
+      setCloudAuthStatus('connected');
+      if (res.profile) setCloudProfile(res.profile);
+      scheduleTokenRefreshRef.current();
+      showToast('Signed in with Google');
+      void runCloudSync({ manual: true });
+    } catch (err) {
+      setCloudAuthStatus('signed_out');
+      const msg = formatDetailedError(err, 'Could not load Google Sign-In.');
+      setCloudError(msg);
+      showErrorToast(msg);
+    }
   }, [runCloudSync, showErrorToast, showToast]);
 
   const handleGoogleReconnect = useCallback(async () => {
     setCloudAuthStatus('signing_in');
     setCloudError(null);
-    const res = await requestGoogleAccessToken({
-      interactive: true,
-      loginHint: cloudProfileRef.current?.email || undefined,
-    });
-    if (!res.ok) {
-      setCloudAuthStatus('needs_reconnect');
-      if (res.reason !== 'cancelled') {
-        const msg = res.message || 'Could not reconnect to Google Drive.';
-        setCloudError(msg);
-        showErrorToast(msg);
+    try {
+      const googleAuth = await loadGoogleAuthModule();
+      const res = await googleAuth.requestGoogleAccessToken({
+        interactive: true,
+        loginHint: cloudProfileRef.current?.email || undefined,
+      });
+      if (!res.ok) {
+        setCloudAuthStatus('needs_reconnect');
+        if (res.reason !== 'cancelled') {
+          const msg = res.message || 'Could not reconnect to Google Drive.';
+          setCloudError(msg);
+          showErrorToast(msg);
+        }
+        return;
       }
-      return;
-    }
 
-    setCloudConnected(true);
-    cloudConnectedRef.current = true;
-    setCloudAuthStatus('connected');
-    if (res.profile) setCloudProfile(res.profile);
-    scheduleTokenRefreshRef.current();
-    showToast('Reconnected Google Drive');
-    void runCloudSync({ manual: true });
+      setCloudConnected(true);
+      cloudConnectedRef.current = true;
+      setCloudAuthStatus('connected');
+      if (res.profile) setCloudProfile(res.profile);
+      scheduleTokenRefreshRef.current();
+      showToast('Reconnected Google Drive');
+      void runCloudSync({ manual: true });
+    } catch (err) {
+      setCloudAuthStatus('needs_reconnect');
+      const msg = formatDetailedError(err, 'Could not reconnect Google Drive.');
+      setCloudError(msg);
+      showErrorToast(msg);
+    }
   }, [runCloudSync, showErrorToast, showToast]);
 
   const handleGoogleSignOut = useCallback(async () => {
     cloudAbortControllerRef.current?.abort();
     clearCloudTimers();
-    await signOutAndRevokeGoogleToken();
+    try {
+      const googleAuth = await loadGoogleAuthModule();
+      await googleAuth.signOutAndRevokeGoogleToken();
+    } catch {
+      // ignore if GIS unavailable offline
+    }
     cloudConnectedRef.current = false;
     cloudDriveFilesRef.current = [];
     setCloudConnected(false);
@@ -1972,9 +2281,11 @@ export const App: React.FC = () => {
 
     let restoredCount = 0;
     let skippedMissingCount = 0;
+    let driveMod: DriveSyncModule | null = null;
 
     try {
-      const driveFiles = await listAppDataFiles(token);
+      driveMod = await loadDriveSyncModule();
+      const driveFiles = await driveMod.listAppDataFiles(token);
       cloudDriveFilesRef.current = driveFiles;
       const engine = getEngine();
 
@@ -1991,7 +2302,7 @@ export const App: React.FC = () => {
         });
 
         try {
-          await downloadCloudOriginalToLocal({
+          await driveMod.downloadCloudOriginalToLocal({
             accessToken: token,
             photo,
             driveFiles,
@@ -2002,7 +2313,7 @@ export const App: React.FC = () => {
           });
           restoredCount += 1;
         } catch (err) {
-          if (err instanceof DriveApiError && err.code === 'not_found') {
+          if (err instanceof driveMod.DriveApiError && err.code === 'not_found') {
             skippedMissingCount += 1;
           } else {
             throw err;
@@ -2024,7 +2335,7 @@ export const App: React.FC = () => {
         showToast(`Restored all ${restoredCount} photo${restoredCount === 1 ? '' : 's'} from Drive`);
       }
     } catch (err) {
-      if (err instanceof DriveApiError) {
+      if (driveMod && err instanceof driveMod.DriveApiError) {
         if (err.code === 'token_expired' || err.code === 'permission_denied') {
           setCloudAuthStatus('needs_reconnect');
         }
@@ -2069,8 +2380,10 @@ export const App: React.FC = () => {
         clearCloudTimers();
         setCloudSyncPhase('deleting');
         setCloudError(null);
+        let driveMod: DriveSyncModule | null = null;
         try {
-          await deleteAllAppDataFiles(token);
+          driveMod = await loadDriveSyncModule();
+          await driveMod.deleteAllAppDataFiles(token);
           cloudDriveFilesRef.current = [];
           try {
             localStorage.removeItem(CLOUD_DELETED_LOG_KEY);
@@ -2079,13 +2392,13 @@ export const App: React.FC = () => {
           }
           setCloudLastSyncedAt(null);
           saveCloudLastSyncedAt(null);
-          const refreshedUsage = await fetchCloudStorageUsage(token, []);
+          const refreshedUsage = await driveMod.fetchCloudStorageUsage(token, []);
           setCloudUsage(refreshedUsage);
           setCloudSyncPhase('idle');
           showToast('Deleted all app data from Google Drive');
         } catch (err) {
           const msg =
-            err instanceof DriveApiError
+            driveMod && err instanceof driveMod.DriveApiError
               ? err.message
               : 'Could not delete cloud data from Google Drive.';
           setCloudError(msg);
@@ -2096,10 +2409,59 @@ export const App: React.FC = () => {
     });
   }, [clearCloudTimers, ensureValidCloudToken, showErrorToast, showToast]);
 
-  // ---- On-device Content Tagging (Library Scan + Single Photo + Tag Editing) ----
+  // ---- On-device Content Tagging (Lazy & non-blocking so import is never stalled) ----
+  const runBackgroundAutoTagForPhoto = useCallback(
+    async (photoId: string, blobToScan: Blob) => {
+      try {
+        const taggingMod = await loadContentTaggingModule();
+        const scanRes = await taggingMod.scanPhotoBlobForContentTags(blobToScan, {
+          useAiModel: true,
+          onModelProgress: (mp) => {
+            setTagModelProgress(mp.pct >= 100 ? null : mp);
+          },
+        });
+        setTagModelProgress(null);
+        if (!scanRes.tags || scanRes.tags.length === 0) return;
+        const scannedAt = scanRes.modelUsed ? Date.now() : 0;
+        const sessionEntry = sessionPhotosRef.current.get(photoId);
+        if (sessionEntry) {
+          sessionEntry.record = {
+            ...sessionEntry.record,
+            tags: taggingMod.mergeAutoAndCustomTags(sessionEntry.record.tags, scanRes.tags),
+            tagsScannedAt: scannedAt,
+            updatedAt: Date.now(),
+          };
+        }
+        const updated = await storageDb
+          .updatePhotoMeta(photoId, {
+            tags: scanRes.tags,
+            tagsScannedAt: scannedAt,
+            updatedAt: Date.now(),
+          })
+          .catch(() => null);
+        if (updated && activePhotoMetaRef.current?.id === photoId) {
+          activePhotoMetaRef.current = updated;
+          setActivePhotoMeta(updated);
+        }
+        void refreshLibrary();
+      } catch (err) {
+        setTagModelProgress(null);
+        console.warn('Background auto-tagging skipped:', err);
+      }
+    },
+    [refreshLibrary]
+  );
+
   const handleStartLibraryScan = useCallback(async () => {
     if (libraryScanState.active) return;
-    const photos = await storageDb.listPhotos();
+    let taggingMod: ContentTaggingModule;
+    try {
+      taggingMod = await loadContentTaggingModule();
+    } catch (err) {
+      showErrorToast('Content tagging module unavailable', err);
+      return;
+    }
+    const photos = await storageDb.listPhotos().catch(() => []);
     const unscanned = photos.filter(
       (p) => !p.cloudOnly && (!p.tagsScannedAt || p.tagsScannedAt <= 0)
     );
@@ -2120,7 +2482,7 @@ export const App: React.FC = () => {
     });
 
     try {
-      const result = await runBackgroundLibraryTagScan(photos, {
+      const result = await taggingMod.runBackgroundLibraryTagScan(photos, {
         shouldSkipPhoto: (p) => Boolean(p.cloudOnly),
         loadPhotoBlob: async (p) => {
           if (p.thumbnailBlob) return p.thumbnailBlob;
@@ -2179,7 +2541,7 @@ export const App: React.FC = () => {
         currentName: '',
       });
     }
-  }, [libraryScanState.active, refreshLibrary, scheduleCloudSync, showToast]);
+  }, [libraryScanState.active, refreshLibrary, scheduleCloudSync, showErrorToast, showToast]);
 
   const handlePauseResumeLibraryScan = useCallback(() => {
     const nextPaused = !scanPausedRef.current;
@@ -2204,36 +2566,60 @@ export const App: React.FC = () => {
 
   const handleAddCustomTag = useCallback(
     async (photo: PhotoRecord, rawTag: string) => {
-      const nextTags = addCustomPhotoTag(photo.tags, rawTag);
-      const updated = await storageDb.updatePhotoMeta(photo.id, {
-        tags: nextTags,
-        updatedAt: Date.now(),
-      });
-      if (updated && activePhotoMetaRef.current?.id === photo.id) {
-        activePhotoMetaRef.current = updated;
-        setActivePhotoMeta(updated);
+      try {
+        const taggingMod = await loadContentTaggingModule();
+        const nextTags = taggingMod.addCustomPhotoTag(photo.tags, rawTag);
+        const sessionEntry = sessionPhotosRef.current.get(photo.id);
+        if (sessionEntry) {
+          sessionEntry.record = { ...sessionEntry.record, tags: nextTags, updatedAt: Date.now() };
+        }
+        const updated = await storageDb
+          .updatePhotoMeta(photo.id, {
+            tags: nextTags,
+            updatedAt: Date.now(),
+          })
+          .catch(() => null);
+        const resolved = updated || sessionEntry?.record || null;
+        if (resolved && activePhotoMetaRef.current?.id === photo.id) {
+          activePhotoMetaRef.current = resolved;
+          setActivePhotoMeta(resolved);
+        }
+        await refreshLibrary();
+        scheduleCloudSync(3000);
+      } catch (err) {
+        showErrorToast('Could not update tag', err);
       }
-      await refreshLibrary();
-      scheduleCloudSync(3000);
     },
-    [refreshLibrary, scheduleCloudSync]
+    [refreshLibrary, scheduleCloudSync, showErrorToast]
   );
 
   const handleRemovePhotoTag = useCallback(
     async (photo: PhotoRecord, tagToRemove: string) => {
-      const nextTags = removePhotoTag(photo.tags, tagToRemove);
-      const updated = await storageDb.updatePhotoMeta(photo.id, {
-        tags: nextTags,
-        updatedAt: Date.now(),
-      });
-      if (updated && activePhotoMetaRef.current?.id === photo.id) {
-        activePhotoMetaRef.current = updated;
-        setActivePhotoMeta(updated);
+      try {
+        const taggingMod = await loadContentTaggingModule();
+        const nextTags = taggingMod.removePhotoTag(photo.tags, tagToRemove);
+        const sessionEntry = sessionPhotosRef.current.get(photo.id);
+        if (sessionEntry) {
+          sessionEntry.record = { ...sessionEntry.record, tags: nextTags, updatedAt: Date.now() };
+        }
+        const updated = await storageDb
+          .updatePhotoMeta(photo.id, {
+            tags: nextTags,
+            updatedAt: Date.now(),
+          })
+          .catch(() => null);
+        const resolved = updated || sessionEntry?.record || null;
+        if (resolved && activePhotoMetaRef.current?.id === photo.id) {
+          activePhotoMetaRef.current = resolved;
+          setActivePhotoMeta(resolved);
+        }
+        await refreshLibrary();
+        scheduleCloudSync(3000);
+      } catch (err) {
+        showErrorToast('Could not remove tag', err);
       }
-      await refreshLibrary();
-      scheduleCloudSync(3000);
     },
-    [refreshLibrary, scheduleCloudSync]
+    [refreshLibrary, scheduleCloudSync, showErrorToast]
   );
 
   const handleScanSinglePhotoTags = useCallback(
@@ -2241,16 +2627,20 @@ export const App: React.FC = () => {
       if (photo.cloudOnly) return;
       setPhotoInfoState((prev) => ({ ...prev, scanning: true, error: null, modelProgress: null }));
       try {
-        let blob: Blob | null = photo.thumbnailBlob || null;
+        const taggingMod = await loadContentTaggingModule();
+        let blob: Blob | null =
+          photo.thumbnailBlob || sessionPhotosRef.current.get(photo.id)?.thumbnailBlob || null;
         if (!blob) {
-          const full = await storageDb.getPhoto(photo.id);
+          const full =
+            sessionPhotosRef.current.get(photo.id)?.record ||
+            (await storageDb.getPhoto(photo.id).catch(() => null));
           blob = full?.thumbnailBlob || full?.originalBlob || null;
         }
         if (!blob) {
           throw new Error('Photo data unavailable locally for scanning.');
         }
 
-        const res = await scanPhotoBlobForContentTags(blob, {
+        const res = await taggingMod.scanPhotoBlobForContentTags(blob, {
           useAiModel: true,
           onModelProgress: (mp) => {
             setPhotoInfoState((prev) => ({
@@ -2260,15 +2650,28 @@ export const App: React.FC = () => {
           },
         });
 
-        const merged = mergeAutoAndCustomTags(photo.tags, res.tags);
-        const updated = await storageDb.updatePhotoMeta(photo.id, {
-          tags: merged,
-          tagsScannedAt: res.modelUsed ? Date.now() : photo.tagsScannedAt || 0,
-          updatedAt: Date.now(),
-        });
-        if (updated && activePhotoMetaRef.current?.id === photo.id) {
-          activePhotoMetaRef.current = updated;
-          setActivePhotoMeta(updated);
+        const merged = taggingMod.mergeAutoAndCustomTags(photo.tags, res.tags);
+        const scannedAt = res.modelUsed ? Date.now() : photo.tagsScannedAt || 0;
+        const sessionEntry = sessionPhotosRef.current.get(photo.id);
+        if (sessionEntry) {
+          sessionEntry.record = {
+            ...sessionEntry.record,
+            tags: merged,
+            tagsScannedAt: scannedAt,
+            updatedAt: Date.now(),
+          };
+        }
+        const updated = await storageDb
+          .updatePhotoMeta(photo.id, {
+            tags: merged,
+            tagsScannedAt: scannedAt,
+            updatedAt: Date.now(),
+          })
+          .catch(() => null);
+        const resolved = updated || sessionEntry?.record || null;
+        if (resolved && activePhotoMetaRef.current?.id === photo.id) {
+          activePhotoMetaRef.current = resolved;
+          setActivePhotoMeta(resolved);
         }
         await refreshLibrary();
         scheduleCloudSync(3000);
@@ -2299,9 +2702,9 @@ export const App: React.FC = () => {
       confirmText: 'Delete Auto Tags',
       isDanger: true,
       onConfirm: async () => {
-        const modifiedCount = await storageDb.clearAllAutoTags();
+        const modifiedCount = await storageDb.clearAllAutoTags().catch(() => 0);
         if (activePhotoMetaRef.current) {
-          const refreshed = await storageDb.getPhoto(activePhotoMetaRef.current.id);
+          const refreshed = await storageDb.getPhoto(activePhotoMetaRef.current.id).catch(() => null);
           if (refreshed) {
             activePhotoMetaRef.current = refreshed;
             setActivePhotoMeta(refreshed);
@@ -2319,24 +2722,25 @@ export const App: React.FC = () => {
     });
   }, [filters, refreshLibrary, scheduleCloudSync, showToast]);
 
-  // Initial mount: load library, dismiss splash, show onboarding, and quietly sync if connected
+  // Initial mount: load library with timeout safety so splash always dismisses cleanly
+  // and never leaves an overlay blocking the Import Photo button.
   useEffect(() => {
     let alive = true;
     (async () => {
       ensureFirstActivityTimestamp();
-      await refreshLibrary();
+      try {
+        await Promise.race([
+          refreshLibrary(),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 900)),
+        ]);
+      } catch {
+        // ignore startup DB failures
+      }
       if (!alive) return;
       setSplashHiding(true);
       window.setTimeout(() => {
         if (!alive) return;
         setSplashVisible(false);
-        try {
-          if (localStorage.getItem(TUTORIAL_DONE_STORAGE_KEY) !== '1') {
-            startInteractiveTutorialRef.current?.();
-          }
-        } catch {
-          // ignore
-        }
       }, 280);
 
       // Only load Google Identity Services automatically on startup if user had connected
@@ -2945,8 +3349,18 @@ export const App: React.FC = () => {
       return;
     }
 
+    const textMods = textModsRef.current;
+    if (!textMods) {
+      void loadTextModules()
+        .then((mods) => {
+          textModsRef.current = mods;
+          updateTextOverlayLayout();
+        })
+        .catch(() => undefined);
+      return;
+    }
+
     const rect = getDisplayedCanvasRect();
-    // Use uncropped full bounds when Crop mode is active (matching editor preview render)
     const applyCrop = activeOverlayToolRef.current !== 'crop' && !isComparingOriginalRef.current;
     const tx = buildMaskTransformContext(
       getSourceWidth(img),
@@ -2979,14 +3393,18 @@ export const App: React.FC = () => {
       canvas.classList.remove('is-interactive');
     }
 
-    drawTextOverlayCanvas({
-      canvas,
-      tx,
-      layers,
-      selectedTextId: selectedTextIdRef.current,
-      showSelectionBox: isTextTab,
-      showText: showTextRef.current,
-    });
+    try {
+      textMods.renderer.drawTextOverlayCanvas({
+        canvas,
+        tx,
+        layers,
+        selectedTextId: selectedTextIdRef.current,
+        showSelectionBox: isTextTab,
+        showText: showTextRef.current,
+      });
+    } catch (err) {
+      console.warn('Text overlay render skipped:', err);
+    }
   }, [getDisplayedCanvasRect]);
 
   const applyZoomTransform = useCallback(
@@ -3100,7 +3518,7 @@ export const App: React.FC = () => {
     ]
   );
 
-  // ---- Histogram & Clipping Updater ----
+  // ---- Histogram & Clipping Updater (lazy-loaded & isolated) ----
   const refreshHistogramAndClipping = useCallback(
     (force = false) => {
       const ec = editorCanvasRef.current;
@@ -3109,62 +3527,82 @@ export const App: React.FC = () => {
       const clipCanvas = clippingOverlayRef.current;
       if (!ec || !ec.width || !ec.height || !originalImageRef.current) return;
 
+      const histMod = histogramModRef.current;
+      if (!histMod) {
+        void loadHistogramModule()
+          .then((mod) => {
+            histogramModRef.current = mod;
+            refreshHistogramAndClipping(true);
+          })
+          .catch(() => undefined);
+        return;
+      }
+
       const now = performance.now();
       if (!force && now - lastHistogramUpdateRef.current < HISTOGRAM_DRAG_THROTTLE_MS) {
         return;
       }
       lastHistogramUpdateRef.current = now;
 
-      const sCtx = histogramSampleCanvas.getContext('2d', { willReadFrequently: true });
-      if (sCtx) {
-        const ok = computeHistogramFromCanvas(
-          ec,
-          histogramSampleCanvas,
-          sCtx,
-          activeOverlayToolRef.current === 'crop' ? 'crop' : activeTabRef.current,
-          isComparingOriginalRef.current,
-          editStateRef.current,
-          histogramBinsRef.current
-        );
-        if (ok) {
-          setHasShadowClipping(histogramBinsRef.current.hasShadowClipping);
-          setHasHighlightClipping(histogramBinsRef.current.hasHighlightClipping);
-          if (hc && !histogramCollapsed) {
-            const hCtx = hc.getContext('2d');
-            if (hCtx) {
-              drawHistogramGraph(hc, hCtx, histogramBinsRef.current, histogramSmoothBufRef.current);
+      try {
+        const sCtx = histogramSampleCanvas.getContext('2d', { willReadFrequently: true });
+        if (sCtx) {
+          const ok = histMod.computeHistogramFromCanvas(
+            ec,
+            histogramSampleCanvas,
+            sCtx,
+            activeOverlayToolRef.current === 'crop' ? 'crop' : activeTabRef.current,
+            isComparingOriginalRef.current,
+            editStateRef.current,
+            histogramBinsRef.current
+          );
+          if (ok) {
+            setHasShadowClipping(histogramBinsRef.current.hasShadowClipping);
+            setHasHighlightClipping(histogramBinsRef.current.hasHighlightClipping);
+            if (hc && !histogramCollapsed) {
+              const hCtx = hc.getContext('2d');
+              if (hCtx) {
+                histMod.drawHistogramGraph(
+                  hc,
+                  hCtx,
+                  histogramBinsRef.current,
+                  histogramSmoothBufRef.current
+                );
+              }
             }
           }
         }
-      }
 
-      if (clipCanvas) {
-        const cCtx = clipCanvas.getContext('2d');
-        const cwCtx = clipWorkCanvas.getContext('2d', { willReadFrequently: true });
-        if (
-          cCtx &&
-          cwCtx &&
-          !isComparingOriginalRef.current &&
-          !isShowingOriginalImgRef.current &&
-          (showShadowClippingRef.current || showHighlightClippingRef.current)
-        ) {
-          const rendered = renderClippingOverlay(
-            ec,
-            clipWorkCanvas,
-            cwCtx,
-            clipCanvas,
-            cCtx,
-            showShadowClippingRef.current,
-            showHighlightClippingRef.current
-          );
-          if (rendered) {
-            alignClippingOverlay();
+        if (clipCanvas) {
+          const cCtx = clipCanvas.getContext('2d');
+          const cwCtx = clipWorkCanvas.getContext('2d', { willReadFrequently: true });
+          if (
+            cCtx &&
+            cwCtx &&
+            !isComparingOriginalRef.current &&
+            !isShowingOriginalImgRef.current &&
+            (showShadowClippingRef.current || showHighlightClippingRef.current)
+          ) {
+            const rendered = histMod.renderClippingOverlay(
+              ec,
+              clipWorkCanvas,
+              cwCtx,
+              clipCanvas,
+              cCtx,
+              showShadowClippingRef.current,
+              showHighlightClippingRef.current
+            );
+            if (rendered) {
+              alignClippingOverlay();
+            } else {
+              clipCanvas.classList.add('is-hidden');
+            }
           } else {
             clipCanvas.classList.add('is-hidden');
           }
-        } else {
-          clipCanvas.classList.add('is-hidden');
         }
+      } catch (err) {
+        console.warn('Histogram update skipped:', err);
       }
     },
     [alignClippingOverlay, getOffscreenCanvases, histogramCollapsed]
@@ -3757,27 +4195,50 @@ export const App: React.FC = () => {
               snapshotState
             );
             if (Array.isArray(snapshotState.textLayers) && snapshotState.textLayers.length > 0) {
-              await ensureBundledFontsLoaded(snapshotState.textLayers);
-              drawTextLayersOnFramedCanvas(
-                tempCanvas,
-                tempCtx,
-                previewSourceCanvas.width,
-                previewSourceCanvas.height,
-                snapshotState,
-                true
-              );
+              try {
+                const mods = textModsRef.current || (await loadTextModules());
+                textModsRef.current = mods;
+                await mods.fonts.ensureBundledFontsLoaded(snapshotState.textLayers);
+                mods.renderer.drawTextLayersOnFramedCanvas(
+                  tempCanvas,
+                  tempCtx,
+                  previewSourceCanvas.width,
+                  previewSourceCanvas.height,
+                  snapshotState,
+                  true
+                );
+              } catch (textErr) {
+                console.warn('Skipped optional text overlay in thumbnail:', textErr);
+              }
             }
             newThumbBlob = await createThumbnailBlob(tempCanvas, LIBRARY_THUMB_SIZE);
             tempCanvas.width = 0;
             tempCanvas.height = 0;
           }
-          const updated = await storageDb.savePhoto({
+          const nextRecord: PhotoRecord = {
             ...meta,
             thumbnailBlob: newThumbBlob ?? meta.thumbnailBlob,
             editState: snapshotState,
             hasEdits: doesEditStateHaveEdits(snapshotState),
             updatedAt: Date.now(),
-          });
+          };
+          const sessionEntry = sessionPhotosRef.current.get(meta.id);
+          if (sessionEntry) {
+            sessionEntry.record = nextRecord;
+            if (newThumbBlob) sessionEntry.thumbnailBlob = newThumbBlob;
+          }
+          let updated: PhotoRecord = nextRecord;
+          try {
+            updated = await storageDb.savePhoto(nextRecord);
+          } catch (dbErr) {
+            // Keep edits intact in memory for this session even if IndexedDB save fails
+            sessionPhotosRef.current.set(meta.id, {
+              record: nextRecord,
+              originalBlob: nextRecord.originalBlob || sessionEntry?.originalBlob || new Blob(),
+              thumbnailBlob: newThumbBlob ?? meta.thumbnailBlob ?? null,
+            });
+            console.warn('Auto-save fell back to session memory:', dbErr);
+          }
           if (activePhotoMetaRef.current?.id === updated.id) {
             activePhotoMetaRef.current = updated;
             setActivePhotoMeta(updated);
@@ -3797,7 +4258,6 @@ export const App: React.FC = () => {
             autosaveTimerRef.current = null;
           }, 1500);
 
-          // Auto-sync updated edits ~3 seconds after user finishes editing
           scheduleCloudSync(3000);
         } catch (err) {
           console.warn('Auto-save skipped:', err);
@@ -4166,157 +4626,162 @@ export const App: React.FC = () => {
     [renderPreviewNow, syncPendingBaselinesFromState]
   );
 
-  // ---- Interactive Tutorial Lifecycle & Auto-Navigation ----
-  const syncUiForTutorialStep = useCallback((index: number) => {
-    const step = TUTORIAL_STEPS[index];
-    if (!step) return;
+  // ---- Interactive Tutorial Lifecycle & Auto-Navigation (lazy-loaded) ----
+  const syncUiForTutorialStep = useCallback(
+    async (index: number) => {
+      const steps = tutorialStepsRef.current || (await loadTutorialSteps());
+      tutorialStepsRef.current = steps;
+      const step = steps[index];
+      if (!step) return;
 
-    const openEditorTool = (key: RightToolSectionKey, extraDesktopKeys: RightToolSectionKey[] = []) => {
-      setSettingsOpen(false);
-      setActiveView('editor');
-      setIsMaximized(false);
-      isMaximizedRef.current = false;
-      setPhonePanelHidden(false);
-      phonePanelHiddenRef.current = false;
-
-      if (viewportTierRef.current === 'phone') {
-        activeTabRef.current = key;
-        setActiveTab(key);
-        phoneSheetStateRef.current = 'half';
-        setPhoneSheetState('half');
-      } else {
-        setRightPanelOpen(true);
-        const nextMap = { ...desktopOpenSectionsRef.current, [key]: true };
-        extraDesktopKeys.forEach((k) => {
-          nextMap[k] = true;
-        });
-        desktopOpenSectionsRef.current = nextMap;
-        setDesktopOpenSections(nextMap);
-        focusedDesktopToolRef.current = key;
-        setFocusedDesktopTool(key);
-        setTutorialRightSection(key);
-      }
-    };
-
-    switch (step.id) {
-      case 'welcome':
-        setSettingsOpen(false);
-        setTutorialRightSection(null);
-        setTutorialLeftSection(null);
-        break;
-      case 'import':
-      case 'library':
-      case 'search-by-content':
-        setSettingsOpen(false);
-        setActiveView('library');
-        break;
-      case 'preview':
+      const openEditorTool = (key: RightToolSectionKey, extraDesktopKeys: RightToolSectionKey[] = []) => {
         setSettingsOpen(false);
         setActiveView('editor');
         setIsMaximized(false);
         isMaximizedRef.current = false;
         setPhonePanelHidden(false);
         phonePanelHiddenRef.current = false;
+
         if (viewportTierRef.current === 'phone') {
-          phoneSheetStateRef.current = 'collapsed';
-          setPhoneSheetState('collapsed');
-        }
-        break;
-      case 'light':
-        openEditorTool('light');
-        break;
-      case 'color':
-        openEditorTool('color');
-        break;
-      case 'crop-geometry':
-        openEditorTool('crop');
-        break;
-      case 'perspective-fix':
-        openEditorTool('geometry');
-        break;
-      case 'presets':
-      case 'suggested-presets':
-        setSettingsOpen(false);
-        setActiveView('editor');
-        setIsMaximized(false);
-        isMaximizedRef.current = false;
-        setPhonePanelHidden(false);
-        phonePanelHiddenRef.current = false;
-        if (viewportTierRef.current === 'phone') {
-          activeTabRef.current = 'presets';
-          setActiveTab('presets');
+          activeTabRef.current = key;
+          setActiveTab(key);
           phoneSheetStateRef.current = 'half';
           setPhoneSheetState('half');
         } else {
-          setLeftPanelOpen(true);
-          setTutorialLeftSection('presets');
+          setRightPanelOpen(true);
+          const nextMap = { ...desktopOpenSectionsRef.current, [key]: true };
+          extraDesktopKeys.forEach((k) => {
+            nextMap[k] = true;
+          });
+          desktopOpenSectionsRef.current = nextMap;
+          setDesktopOpenSections(nextMap);
+          focusedDesktopToolRef.current = key;
+          setFocusedDesktopTool(key);
+          setTutorialRightSection(key);
         }
-        break;
-      case 'hsl-curve':
-        openEditorTool('hsl', ['curve']);
-        break;
-      case 'masks-spots':
-        openEditorTool('masks');
-        break;
-      case 'ai-masking':
-        openEditorTool('masks');
-        window.setTimeout(() => {
-          document.getElementById('ai-masking-section')?.scrollIntoView({
-            behavior: 'auto',
-            block: 'nearest',
-          });
-        }, 60);
-        break;
-      case 'lens-blur':
-        openEditorTool('lensBlur');
-        break;
-      case 'retouch':
-        openEditorTool('retouch');
-        break;
-      case 'detail-effects-grading':
-        openEditorTool('detail');
-        break;
-      case 'undo-history-apply':
-        setSettingsOpen(false);
-        setActiveView('editor');
-        setIsMaximized(false);
-        isMaximizedRef.current = false;
-        setPhonePanelHidden(false);
-        phonePanelHiddenRef.current = false;
-        break;
-      case 'text':
-        openEditorTool('text');
-        break;
-      case 'export':
-        setSettingsOpen(false);
-        setActiveView('editor');
-        setIsMaximized(false);
-        isMaximizedRef.current = false;
-        break;
-      case 'quick-actions':
-        openEditorTool('quick');
-        break;
-      case 'backup-finish':
-        setSettingsOpen(true);
-        window.setTimeout(() => {
-          document.getElementById('settings-account-section')?.scrollIntoView({
-            behavior: 'auto',
-            block: 'center',
-          });
-        }, 50);
-        window.setTimeout(() => {
-          document.getElementById('settings-account-section')?.scrollIntoView({
-            behavior: 'auto',
-            block: 'center',
-          });
-        }, 160);
-        break;
-      default:
-        break;
-    }
+      };
 
-    requestAnimationFrame(() => renderPreviewNow(false));
-  }, [renderPreviewNow]);
+      switch (step.id) {
+        case 'welcome':
+          setSettingsOpen(false);
+          setTutorialRightSection(null);
+          setTutorialLeftSection(null);
+          break;
+        case 'import':
+        case 'library':
+        case 'search-by-content':
+          setSettingsOpen(false);
+          setActiveView('library');
+          break;
+        case 'preview':
+          setSettingsOpen(false);
+          setActiveView('editor');
+          setIsMaximized(false);
+          isMaximizedRef.current = false;
+          setPhonePanelHidden(false);
+          phonePanelHiddenRef.current = false;
+          if (viewportTierRef.current === 'phone') {
+            phoneSheetStateRef.current = 'collapsed';
+            setPhoneSheetState('collapsed');
+          }
+          break;
+        case 'light':
+          openEditorTool('light');
+          break;
+        case 'color':
+          openEditorTool('color');
+          break;
+        case 'crop-geometry':
+          openEditorTool('crop');
+          break;
+        case 'perspective-fix':
+          openEditorTool('geometry');
+          break;
+        case 'presets':
+        case 'suggested-presets':
+          setSettingsOpen(false);
+          setActiveView('editor');
+          setIsMaximized(false);
+          isMaximizedRef.current = false;
+          setPhonePanelHidden(false);
+          phonePanelHiddenRef.current = false;
+          if (viewportTierRef.current === 'phone') {
+            activeTabRef.current = 'presets';
+            setActiveTab('presets');
+            phoneSheetStateRef.current = 'half';
+            setPhoneSheetState('half');
+          } else {
+            setLeftPanelOpen(true);
+            setTutorialLeftSection('presets');
+          }
+          break;
+        case 'hsl-curve':
+          openEditorTool('hsl', ['curve']);
+          break;
+        case 'masks-spots':
+          openEditorTool('masks');
+          break;
+        case 'ai-masking':
+          openEditorTool('masks');
+          window.setTimeout(() => {
+            document.getElementById('ai-masking-section')?.scrollIntoView({
+              behavior: 'auto',
+              block: 'nearest',
+            });
+          }, 60);
+          break;
+        case 'lens-blur':
+          openEditorTool('lensBlur');
+          break;
+        case 'retouch':
+          openEditorTool('retouch');
+          break;
+        case 'detail-effects-grading':
+          openEditorTool('detail');
+          break;
+        case 'undo-history-apply':
+          setSettingsOpen(false);
+          setActiveView('editor');
+          setIsMaximized(false);
+          isMaximizedRef.current = false;
+          setPhonePanelHidden(false);
+          phonePanelHiddenRef.current = false;
+          break;
+        case 'text':
+          openEditorTool('text');
+          break;
+        case 'export':
+          setSettingsOpen(false);
+          setActiveView('editor');
+          setIsMaximized(false);
+          isMaximizedRef.current = false;
+          break;
+        case 'quick-actions':
+          openEditorTool('quick');
+          break;
+        case 'backup-finish':
+          setSettingsOpen(true);
+          window.setTimeout(() => {
+            document.getElementById('settings-account-section')?.scrollIntoView({
+              behavior: 'auto',
+              block: 'center',
+            });
+          }, 50);
+          window.setTimeout(() => {
+            document.getElementById('settings-account-section')?.scrollIntoView({
+              behavior: 'auto',
+              block: 'center',
+            });
+          }, 160);
+          break;
+        default:
+          break;
+      }
+
+      requestAnimationFrame(() => renderPreviewNow(false));
+    },
+    [renderPreviewNow]
+  );
 
   const startInteractiveTutorial = useCallback(() => {
     setEditorMenuOpen(false);
@@ -4339,6 +4804,11 @@ export const App: React.FC = () => {
     setTutorialRightSection(null);
     setTutorialStepIndex(0);
     setTutorialOpen(true);
+    void loadTutorialSteps()
+      .then((steps) => {
+        tutorialStepsRef.current = steps;
+      })
+      .catch(() => undefined);
   }, [activeView, leftPanelOpen, rightPanelOpen]);
   startInteractiveTutorialRef.current = startInteractiveTutorial;
 
@@ -4379,9 +4849,14 @@ export const App: React.FC = () => {
 
   const goToTutorialStep = useCallback(
     (nextIdx: number) => {
-      const clamped = Math.max(0, Math.min(TUTORIAL_STEPS.length - 1, nextIdx));
-      setTutorialStepIndex(clamped);
-      syncUiForTutorialStep(clamped);
+      void loadTutorialSteps()
+        .then((steps) => {
+          tutorialStepsRef.current = steps;
+          const clamped = Math.max(0, Math.min(steps.length - 1, nextIdx));
+          setTutorialStepIndex(clamped);
+          void syncUiForTutorialStep(clamped);
+        })
+        .catch(() => undefined);
     },
     [syncUiForTutorialStep]
   );
@@ -4494,12 +4969,17 @@ export const App: React.FC = () => {
 
       let record = summaryOrRecord;
       if (!record.originalBlob) {
-        const fetched = await storageDb.getPhoto(record.id);
-        if (!fetched) {
-          showErrorToast('Could not open photo from device storage');
-          return;
+        const sessionFallback = sessionPhotosRef.current.get(record.id)?.record;
+        if (sessionFallback?.originalBlob) {
+          record = sessionFallback;
+        } else {
+          const fetched = await storageDb.getPhoto(record.id).catch(() => null);
+          if (!fetched) {
+            showErrorToast('Could not open photo from device storage');
+            return;
+          }
+          record = fetched;
         }
-        record = fetched;
       }
 
       // On-demand single-photo download when restored metadata is marked "In cloud"
@@ -4517,11 +4997,13 @@ export const App: React.FC = () => {
           showErrorToast('Session expired — tap Reconnect in Library or Settings to download this photo.');
           return;
         }
+        let driveMod: DriveSyncModule | null = null;
         try {
+          driveMod = await loadDriveSyncModule();
           showToast(`Downloading "${record.name}" from Google Drive…`, 4000);
-          const driveFiles = await listAppDataFiles(token);
+          const driveFiles = await driveMod.listAppDataFiles(token);
           cloudDriveFilesRef.current = driveFiles;
-          record = await downloadCloudOriginalToLocal({
+          record = await driveMod.downloadCloudOriginalToLocal({
             accessToken: token,
             photo: record,
             driveFiles,
@@ -4532,11 +5014,12 @@ export const App: React.FC = () => {
           await refreshLibrary();
         } catch (err) {
           const msg =
-            err instanceof DriveApiError
+            driveMod && err instanceof driveMod.DriveApiError
               ? err.message
               : `Could not download "${record.name}" from Google Drive.`;
           if (
-            err instanceof DriveApiError &&
+            driveMod &&
+            err instanceof driveMod.DriveApiError &&
             (err.code === 'token_expired' || err.code === 'permission_denied')
           ) {
             setCloudAuthStatus('needs_reconnect');
@@ -4568,20 +5051,14 @@ export const App: React.FC = () => {
         }
       }
 
-      // Release previous editor resources
-      if (originalFileUrlRef.current) {
-        URL.revokeObjectURL(originalFileUrlRef.current);
-        originalFileUrlRef.current = null;
-        setOriginalFileUrl(null);
-      }
-      if (originalObjectUrlRef.current) {
-        URL.revokeObjectURL(originalObjectUrlRef.current);
-        originalObjectUrlRef.current = null;
-      }
-      if (originalImageRef.current) {
-        disposeDecodedSource(originalImageRef.current);
-        originalImageRef.current = null;
-      }
+      // Hold previous resource handles so they are released AFTER the new photo paints cleanly
+      const prevFileUrl = originalFileUrlRef.current;
+      const prevObjUrl = originalObjectUrlRef.current;
+      const prevDecodedImg = originalImageRef.current;
+      originalFileUrlRef.current = null;
+      originalObjectUrlRef.current = null;
+      originalImageRef.current = null;
+      setOriginalFileUrl(null);
       clearZoomDetailTile();
 
       let img: DecodedImageSource | null = null;
@@ -4642,11 +5119,19 @@ export const App: React.FC = () => {
         }
       } catch (err) {
         setRawProgress({ visible: false, text: '', pct: 0 });
+        if (prevDecodedImg) disposeDecodedSource(prevDecodedImg);
+        revokeObjectUrlDeferred(prevFileUrl);
+        revokeObjectUrlDeferred(prevObjUrl);
         showErrorToast('Could not decode photo', err);
         return;
       }
 
-      if (!img) return;
+      if (!img) {
+        if (prevDecodedImg) disposeDecodedSource(prevDecodedImg);
+        revokeObjectUrlDeferred(prevFileUrl);
+        revokeObjectUrlDeferred(prevObjUrl);
+        return;
+      }
       originalImageRef.current = img;
       originalObjectUrlRef.current = objectUrl;
 
@@ -4740,10 +5225,18 @@ export const App: React.FC = () => {
         preparePreviewFromOriginal(img!);
         renderPreviewNow(false);
         syncZoomIndicatorState();
+        // Release previous image handles only after the replacement frame has rendered
+        if (prevDecodedImg) disposeDecodedSource(prevDecodedImg);
+        revokeObjectUrlDeferred(prevFileUrl);
+        revokeObjectUrlDeferred(prevObjUrl);
         if (loadedState.textLayers.length > 0) {
-          void ensureBundledFontsLoaded(loadedState.textLayers).then(() => {
-            updateTextOverlayLayout();
-          });
+          void loadTextModules()
+            .then(async (mods) => {
+              textModsRef.current = mods;
+              await mods.fonts.ensureBundledFontsLoaded(loadedState.textLayers);
+              updateTextOverlayLayout();
+            })
+            .catch(() => undefined);
         }
         if (isRetouchActive(loadedState.retouch) && !loadedState.retouch.manualMode) {
           void triggerRetouchFaceDetect(false);
@@ -4772,7 +5265,6 @@ export const App: React.FC = () => {
             originalImageRef.current = half.img;
             originalObjectUrlRef.current = half.objectUrl;
             if (oldImg) disposeDecodedSource(oldImg);
-            if (oldUrl) URL.revokeObjectURL(oldUrl);
 
             const upgradedMeta: PhotoRecord = {
               ...updatedMeta,
@@ -4786,6 +5278,7 @@ export const App: React.FC = () => {
             preparePreviewFromOriginal(half.img);
             renderPreviewNow(false);
             syncZoomIndicatorState();
+            revokeObjectUrlDeferred(oldUrl);
             void storageDb.savePhoto({
               ...upgradedMeta,
               editState: editStateRef.current,
@@ -4793,7 +5286,7 @@ export const App: React.FC = () => {
             });
           } else {
             disposeDecodedSource(half.img);
-            if (half.objectUrl) URL.revokeObjectURL(half.objectUrl);
+            revokeObjectUrlDeferred(half.objectUrl);
           }
         } catch {
           // Aborted or failed gracefully; keep embedded preview
@@ -4825,21 +5318,36 @@ export const App: React.FC = () => {
   );
 
   // ---- Browser Multi-File Import ----
+  // Snapshot files eagerly, copy bytes into fresh memory Blobs, detect format via magic bytes,
+  // isolate each file inside try/catch, and keep opened photos in session memory if IndexedDB fails.
   const handleFilesSelected = useCallback(
-    async (fileList: FileList | null) => {
-      if (!fileList || fileList.length === 0) return;
-      const files = Array.from(fileList);
-      showToast(files.length === 1 ? `Importing ${files[0].name}...` : `Importing ${files.length} photos...`, 3000);
+    async (fileInput: File[] | FileList | null) => {
+      const files = Array.isArray(fileInput) ? fileInput : fileInput ? Array.from(fileInput) : [];
+      if (files.length === 0) return;
+
+      // Clear previous import alert items when starting a new selection
+      setImportNotices([]);
+      showToast(
+        files.length === 1 ? `Importing ${files[0].name}...` : `Importing ${files.length} photos...`,
+        3000
+      );
 
       let firstImported: PhotoRecord | null = null;
       let importedCount = 0;
+      const newNotices: ImportNoticeItem[] = [];
+      const bgAutoTagQueue: Array<{ id: string; blob: Blob }> = [];
 
       for (const file of files) {
+        const sizeLabel = formatBytesLabel(file.size);
         try {
+          // 1. Copy the picked File into an owned ArrayBuffer + fresh Blob so temporary Android/iOS
+          //    picker permissions or invalid File references never trigger InvalidBlob in IndexedDB.
           const copied = await copyPhotoSourceToMemory(file, {
             mimeType: file.type,
             fileName: file.name,
           });
+
+          // 2. Detect the real container format from magic bytes rather than trusting extension/MIME.
           const detectedFmt = imageFormats
             ? await imageFormats.detectFormatFromBlob(copied.blob, file.name)
             : '';
@@ -4850,10 +5358,9 @@ export const App: React.FC = () => {
             file.name,
             copied.buffer
           );
-          const finalBlob =
-            resolvedMime === copied.blob.type
-              ? copied.blob
-              : new Blob([copied.buffer], { type: resolvedMime });
+          const finalBlob = new Blob([copied.buffer], {
+            type: resolvedMime || 'image/jpeg',
+          });
 
           let decodedImg: DecodedImageSource | null = null;
           let tempUrl: string | null = null;
@@ -4863,6 +5370,7 @@ export const App: React.FC = () => {
           let rawPreviewOnly = false;
 
           try {
+            // 3. Decode pixels (RAW / optional codecs / standard JPEG, PNG, WebP, GIF, BMP, AVIF)
             if (isRaw && imageFormats) {
               let embedded = null;
               try {
@@ -4909,6 +5417,11 @@ export const App: React.FC = () => {
 
             const w = getSourceWidth(decodedImg);
             const h = getSourceHeight(decodedImg);
+            if (!w || !h) {
+              throw new Error('Decoded image has invalid dimensions (0×0).');
+            }
+
+            // 4. Generate library thumbnail as a fresh Blob (failure should not abort import)
             const scale = Math.min(1, LIBRARY_THUMB_SIZE / Math.max(1, w, h));
             const tw = Math.max(1, Math.round(w * scale));
             const th = Math.max(1, Math.round(h * scale));
@@ -4916,8 +5429,12 @@ export const App: React.FC = () => {
             const tCtx = tCanvas.getContext('2d');
             let thumbBlob: Blob | null = null;
             if (tCtx) {
-              drawResampledStepwise(decodedImg, 0, 0, w, h, tw, th, tCanvas, tCtx);
-              thumbBlob = await createThumbnailBlob(tCanvas, LIBRARY_THUMB_SIZE);
+              try {
+                drawResampledStepwise(decodedImg, 0, 0, w, h, tw, th, tCanvas, tCtx);
+                thumbBlob = await createThumbnailBlob(tCanvas, LIBRARY_THUMB_SIZE);
+              } catch (thumbErr) {
+                console.warn('Thumbnail creation skipped for', file.name, thumbErr);
+              }
             }
             tCanvas.width = 0;
             tCanvas.height = 0;
@@ -4932,38 +5449,16 @@ export const App: React.FC = () => {
               }
             }
 
-            let initialTags: PhotoRecord['tags'] = [];
-            let initialTagsScannedAt = 0;
-            if (settingsRef.current.autoTagPhotos && (thumbBlob || finalBlob)) {
-              try {
-                const scanRes = await scanPhotoBlobForContentTags(thumbBlob || finalBlob, {
-                  useAiModel: true,
-                  onModelProgress: (mp) => {
-                    setTagModelProgress(mp.pct >= 100 ? null : mp);
-                  },
-                });
-                setTagModelProgress(null);
-                initialTags = scanRes.tags;
-                if (scanRes.modelUsed) {
-                  initialTagsScannedAt = Date.now();
-                } else if (scanRes.modelError) {
-                  setTagModelError(scanRes.modelError);
-                }
-              } catch {
-                setTagModelProgress(null);
-              }
-            }
-
             const initialEdit = createDefaultEditState();
             const record: PhotoRecord = {
               id: generateId('photo'),
-              name: file.name,
-              originalFormat: detectedFmt,
-              mimeType: resolvedMime,
+              name: file.name || 'Imported Photo',
+              originalFormat: detectedFmt || 'jpeg',
+              mimeType: resolvedMime || 'image/jpeg',
               originalSize: copied.size,
               originalBlob: finalBlob,
               originalBuffer: copied.buffer,
-              thumbnailBlob: thumbBlob,
+              thumbnailBlob: thumbBlob || finalBlob,
               width: w,
               height: h,
               cameraWhiteBalance: camWb,
@@ -4974,25 +5469,68 @@ export const App: React.FC = () => {
               flag: 'none',
               albumIds: activeAlbumId ? [activeAlbumId] : [],
               snapshots: [],
-              tags: initialTags,
-              tagsScannedAt: initialTagsScannedAt,
+              tags: [],
+              tagsScannedAt: 0,
               dateTaken,
               editState: initialEdit,
               hasEdits: false,
               createdAt: Date.now(),
               updatedAt: Date.now(),
             };
-            await storageDb.savePhoto(record);
-            if (!firstImported) firstImported = record;
+
+            // 5. Persist to IndexedDB, falling back cleanly to in-memory session storage on DB error
+            let persistedToDb = false;
+            try {
+              const saved = await storageDb.savePhoto(record);
+              persistedToDb = true;
+              if (!firstImported) firstImported = saved;
+            } catch (dbErr) {
+              const dbReason = formatDetailedError(dbErr, 'IndexedDB save failed.');
+              console.error('IndexedDB save failed during import for', file.name, dbErr);
+              sessionPhotosRef.current.set(record.id, {
+                record,
+                originalBlob: finalBlob,
+                thumbnailBlob: thumbBlob || finalBlob,
+              });
+              if (!firstImported) firstImported = record;
+              const noticeMsg = `${dbReason} Photo is open in memory for this session (not saved permanently).`;
+              newNotices.push({
+                id: `${record.id}_db`,
+                fileName: file.name || 'Imported Photo',
+                fileSizeLabel: sizeLabel,
+                reason: noticeMsg,
+                variant: 'warning',
+              });
+              showErrorToast(`Storage warning for "${file.name}" (${sizeLabel})`, dbReason);
+            }
+
             importedCount += 1;
+            if (persistedToDb && settingsRef.current.autoTagPhotos) {
+              bgAutoTagQueue.push({
+                id: record.id,
+                blob: thumbBlob || finalBlob,
+              });
+            }
           } finally {
             if (decodedImg) disposeDecodedSource(decodedImg);
-            if (tempUrl) URL.revokeObjectURL(tempUrl);
+            if (tempUrl) revokeObjectUrlDeferred(tempUrl);
           }
         } catch (err) {
+          const reason = formatDetailedError(err, 'Could not read or decode photo file.');
           console.error('Import failed for', file.name, err);
-          showErrorToast(`Could not import "${file.name}"`, err);
+          newNotices.push({
+            id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            fileName: file.name || 'Unnamed file',
+            fileSizeLabel: sizeLabel,
+            reason,
+            variant: 'error',
+          });
+          showErrorToast(`Could not import "${file.name}" (${sizeLabel})`, reason);
         }
+      }
+
+      if (newNotices.length > 0) {
+        setImportNotices(newNotices);
       }
 
       if (importedCount > 0) {
@@ -5003,16 +5541,33 @@ export const App: React.FC = () => {
         } else {
           showToast(`Imported ${importedCount} photo${importedCount === 1 ? '' : 's'}`);
         }
+        // Run optional on-device content tagging strictly in the background after import finishes
+        if (bgAutoTagQueue.length > 0) {
+          window.setTimeout(() => {
+            bgAutoTagQueue.forEach((item) => {
+              void runBackgroundAutoTagForPhoto(item.id, item.blob);
+            });
+          }, 150);
+        }
       }
     },
-    [activeAlbumId, openPhotoInEditor, refreshLibrary, scheduleCloudSync, showErrorToast, showToast]
+    [
+      activeAlbumId,
+      openPhotoInEditor,
+      refreshLibrary,
+      runBackgroundAutoTagForPhoto,
+      scheduleCloudSync,
+      showErrorToast,
+      showToast,
+    ]
   );
 
+  // Trigger native file picker synchronously inside user tap/click handler (no await before .click())
   const triggerImportPicker = useCallback(() => {
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
-      fileInputRef.current.click();
-    }
+    const input = fileInputRef.current;
+    if (!input) return;
+    input.value = '';
+    input.click();
   }, []);
 
   // ---- Navigation between Library & Editor ----
@@ -5195,10 +5750,16 @@ export const App: React.FC = () => {
       const optimistic: PhotoRecord = { ...meta, rating: nextRating, updatedAt: now };
       activePhotoMetaRef.current = optimistic;
       setActivePhotoMeta(optimistic);
-      const updated = await storageDb.updatePhotoMeta(meta.id, {
-        rating: nextRating,
-        updatedAt: now,
-      });
+      const sessionEntry = sessionPhotosRef.current.get(meta.id);
+      if (sessionEntry) {
+        sessionEntry.record = optimistic;
+      }
+      const updated = await storageDb
+        .updatePhotoMeta(meta.id, {
+          rating: nextRating,
+          updatedAt: now,
+        })
+        .catch(() => null);
       if (updated) {
         activePhotoMetaRef.current = updated;
         setActivePhotoMeta(updated);
@@ -7076,8 +7637,9 @@ export const App: React.FC = () => {
     const img = originalImageRef.current;
     if (!img) return;
     const currentLayers = editStateRef.current.textLayers || [];
-    if (currentLayers.length >= MAX_TEXT_LAYERS) {
-      showToast(`Maximum ${MAX_TEXT_LAYERS} text layers reached`, 2000);
+    const maxLayers = textModsRef.current?.fonts.MAX_TEXT_LAYERS || FALLBACK_MAX_TEXT_LAYERS;
+    if (currentLayers.length >= maxLayers) {
+      showToast(`Maximum ${maxLayers} text layers reached`, 2000);
       return;
     }
 
@@ -7121,7 +7683,13 @@ export const App: React.FC = () => {
       activeOverlayToolRef.current = 'text';
       setActiveOverlayTool('text');
     }
-    void ensureBundledFontsLoaded([newLayer]).then(() => updateTextOverlayLayout());
+    void loadTextModules()
+      .then(async (mods) => {
+        textModsRef.current = mods;
+        await mods.fonts.ensureBundledFontsLoaded([newLayer]);
+        updateTextOverlayLayout();
+      })
+      .catch(() => undefined);
     updateTextOverlayLayout();
   }, [getDisplayedCanvasRect, showToast, updateTextOverlayLayout]);
 
@@ -7155,7 +7723,13 @@ export const App: React.FC = () => {
       if (patch.fontId) {
         const targetLayer = nextLayers.find((l) => l.id === layerId);
         if (targetLayer) {
-          void ensureBundledFontsLoaded([targetLayer]).then(() => updateTextOverlayLayout());
+          void loadTextModules()
+            .then(async (mods) => {
+              textModsRef.current = mods;
+              await mods.fonts.ensureBundledFontsLoaded([targetLayer]);
+              updateTextOverlayLayout();
+            })
+            .catch(() => undefined);
         }
       }
       updateTextOverlayLayout();
@@ -7175,8 +7749,9 @@ export const App: React.FC = () => {
   const handleDuplicateTextLayer = useCallback(
     (layerId: string) => {
       const currentLayers = editStateRef.current.textLayers || [];
-      if (currentLayers.length >= MAX_TEXT_LAYERS) {
-        showToast(`Maximum ${MAX_TEXT_LAYERS} text layers reached`, 2000);
+      const maxLayers = textModsRef.current?.fonts.MAX_TEXT_LAYERS || FALLBACK_MAX_TEXT_LAYERS;
+      if (currentLayers.length >= maxLayers) {
+        showToast(`Maximum ${maxLayers} text layers reached`, 2000);
         return;
       }
       const source = currentLayers.find((l) => l.id === layerId);
@@ -7304,13 +7879,23 @@ export const App: React.FC = () => {
         }
       }
 
+      const textMods = textModsRef.current;
+      if (!textMods) {
+        void loadTextModules()
+          .then((mods) => {
+            textModsRef.current = mods;
+          })
+          .catch(() => undefined);
+        return;
+      }
+
       const curSelected = selectedTextIdRef.current
         ? layers.find((l) => l.id === selectedTextIdRef.current) || null
         : null;
 
       // 1. Check selected layer's corner resize/rotate handle first
-      if (curSelected && hitTestTextCornerHandle(ctx, px, py, curSelected, tx)) {
-        const handleInfo = getTextCornerHandlePosition(ctx, curSelected, tx);
+      if (curSelected && textMods.renderer.hitTestTextCornerHandle(ctx, px, py, curSelected, tx)) {
+        const handleInfo = textMods.renderer.getTextCornerHandlePosition(ctx, curSelected, tx);
         e.stopPropagation();
         try {
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -7333,7 +7918,7 @@ export const App: React.FC = () => {
       }
 
       // 2. Check hitting any visible text layer body (topmost down)
-      const hitLayer = hitTestTextLayerBody(ctx, px, py, layers, tx);
+      const hitLayer = textMods.renderer.hitTestTextLayerBody(ctx, px, py, layers, tx);
       if (hitLayer) {
         e.stopPropagation();
         try {
@@ -8709,8 +9294,14 @@ export const App: React.FC = () => {
               });
               renderTransformedFrame(adj, tw, th, outC, outCtx, true, nextState);
               if (Array.isArray(nextState.textLayers) && nextState.textLayers.length > 0) {
-                await ensureBundledFontsLoaded(nextState.textLayers);
-                drawTextLayersOnFramedCanvas(outC, outCtx, tw, th, nextState, true);
+                try {
+                  const mods = textModsRef.current || (await loadTextModules());
+                  textModsRef.current = mods;
+                  await mods.fonts.ensureBundledFontsLoaded(nextState.textLayers);
+                  mods.renderer.drawTextLayersOnFramedCanvas(outC, outCtx, tw, th, nextState, true);
+                } catch (textErr) {
+                  console.warn('Skipped optional text overlay in batch thumb:', textErr);
+                }
               }
               thumbBlob = await createThumbnailBlob(outC, LIBRARY_THUMB_SIZE);
             }
@@ -9252,11 +9843,16 @@ export const App: React.FC = () => {
               const full = await storageDb.getPhoto(match.id);
               if (!full) continue;
               const nextSnaps = mergeRestoredSnapshots(full.snapshots, entrySnaps);
-              const restoredTags = normalizePhotoTags(entry.tags);
-              const nextTags =
-                restoredTags.length > 0
-                  ? mergeAutoAndCustomTags(full.tags, restoredTags)
-                  : full.tags || [];
+              const restoredTags = normalizePhotoTagsSafe(entry.tags);
+              let nextTags = full.tags || [];
+              if (restoredTags.length > 0) {
+                try {
+                  const taggingMod = await loadContentTaggingModule();
+                  nextTags = taggingMod.mergeAutoAndCustomTags(full.tags, restoredTags);
+                } catch {
+                  nextTags = restoredTags;
+                }
+              }
               const nextTagsScannedAt =
                 typeof entry.tagsScannedAt === 'number' && entry.tagsScannedAt > 0
                   ? entry.tagsScannedAt
@@ -9323,7 +9919,7 @@ export const App: React.FC = () => {
     () => allPhotos.reduce((acc, p) => (p.cloudOnly ? acc + 1 : acc), 0),
     [allPhotos]
   );
-  const topLibraryTags = useMemo(() => collectTopLibraryTags(allPhotos, 14), [allPhotos]);
+  const topLibraryTags = useMemo(() => collectTopLibraryTagsSafe(allPhotos, 14), [allPhotos]);
   const unscannedTagCount = useMemo(
     () =>
       allPhotos.reduce(
@@ -9362,10 +9958,14 @@ export const App: React.FC = () => {
         id="photo-file-input"
         accept={FILE_IMPORT_ACCEPT}
         multiple
-        hidden
-        aria-hidden="true"
+        className="file-input-visually-hidden"
+        tabIndex={-1}
         onChange={(e) => {
-          void handleFilesSelected(e.target.files);
+          // Copy the FileList and reset input.value immediately so selecting the same file again
+          // still fires a fresh change event.
+          const picked = Array.from(e.currentTarget.files || []);
+          e.currentTarget.value = '';
+          void handleFilesSelected(picked);
         }}
       />
 
@@ -9467,6 +10067,11 @@ export const App: React.FC = () => {
         onPauseResumeScan={handlePauseResumeLibraryScan}
         onCancelScan={handleCancelLibraryScan}
         onDismissTagError={() => setTagModelError(null)}
+        importNotices={importNotices}
+        onDismissImportNotice={(id) =>
+          setImportNotices((prev) => prev.filter((item) => item.id !== id))
+        }
+        onDismissAllImportNotices={() => setImportNotices([])}
         onDeletePhoto={(photo) => {
           setConfirmModal({
             open: true,
@@ -9475,7 +10080,8 @@ export const App: React.FC = () => {
             confirmText: 'Delete',
             isDanger: true,
             onConfirm: async () => {
-              await storageDb.deletePhoto(photo.id);
+              sessionPhotosRef.current.delete(photo.id);
+              await storageDb.deletePhoto(photo.id).catch(() => undefined);
               appendCloudDeletedEntry(photo.id);
               if (activePhotoMetaRef.current?.id === photo.id) {
                 activePhotoMetaRef.current = null;
@@ -10973,8 +11579,9 @@ export const App: React.FC = () => {
             }}
             onPasteEdits={handlePasteEditsInEditor}
             onImportNewPhoto={() => {
-              setEditorMenuOpen(false);
+              // Call picker synchronously inside user gesture before closing menu
               triggerImportPicker();
+              setEditorMenuOpen(false);
             }}
             onOpenSettings={() => {
               setEditorMenuOpen(false);
@@ -11643,14 +12250,71 @@ export const App: React.FC = () => {
 
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 
-      <TutorialOverlay
-        open={tutorialOpen}
-        stepIndex={tutorialStepIndex}
-        onBack={() => goToTutorialStep(tutorialStepIndex - 1)}
-        onNext={() => goToTutorialStep(tutorialStepIndex + 1)}
-        onSkip={closeInteractiveTutorial}
-        onFinish={closeInteractiveTutorial}
-      />
+      {activeView === 'editor' && importNotices.length > 0 && (
+        <div
+          id="editor-import-status-banner"
+          className={
+            importNotices.some((n) => n.variant === 'error')
+              ? 'import-status-banner import-status-banner-floating'
+              : 'import-status-banner import-status-banner-floating is-warning'
+          }
+          role="alert"
+          aria-live="assertive"
+        >
+          <div className="import-status-banner-head">
+            <span className="import-status-banner-title">
+              {importNotices.some((n) => n.variant === 'error')
+                ? 'Photo Import Problem'
+                : 'Storage Notice (Kept Open in Session)'}
+            </span>
+            <button
+              type="button"
+              className="import-status-dismiss-all"
+              onClick={() => setImportNotices([])}
+            >
+              Dismiss
+            </button>
+          </div>
+          <ul className="import-status-list">
+            {importNotices.map((notice) => (
+              <li key={notice.id} className="import-status-item">
+                <div className="import-status-item-copy">
+                  <span className="import-status-file">
+                    {notice.fileName}
+                    {notice.fileSizeLabel && (
+                      <span className="import-status-size">({notice.fileSizeLabel})</span>
+                    )}
+                  </span>
+                  <span className="import-status-reason">{notice.reason}</span>
+                </div>
+                <button
+                  type="button"
+                  className="import-status-item-close"
+                  aria-label={`Dismiss notice for ${notice.fileName}`}
+                  onClick={() =>
+                    setImportNotices((prev) => prev.filter((item) => item.id !== notice.id))
+                  }
+                >
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {tutorialOpen && (
+        <Suspense fallback={null}>
+          <LazyTutorialOverlay
+            open={tutorialOpen}
+            stepIndex={tutorialStepIndex}
+            onBack={() => goToTutorialStep(tutorialStepIndex - 1)}
+            onNext={() => goToTutorialStep(tutorialStepIndex + 1)}
+            onSkip={closeInteractiveTutorial}
+            onFinish={closeInteractiveTutorial}
+          />
+        </Suspense>
+      )}
 
       <Toast message={toast.message} visible={toast.visible} variant={toast.variant} />
     </>

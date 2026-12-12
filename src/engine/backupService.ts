@@ -22,8 +22,6 @@ import {
   resolvePhotoMimeType,
 } from './imagePipeline';
 import { loadUserPresetsFromLocalStorage, sanitizeUserPreset } from './presets';
-import { ensureBundledFontsLoaded } from './textFonts';
-import { drawTextLayersOnFramedCanvas } from './textRenderer';
 import { decodeMaskBytesCompact, encodeMaskBytesCompact, isAiMask, isAiMaskType } from './aiMasking';
 import type {
   AlbumRecord,
@@ -986,8 +984,14 @@ export async function importNewPhotoFromBackupBlob(options: {
         if (outCtx) {
           renderTransformedFrame(adjusted, tw, th, outCanvas, outCtx, true, restoredState);
           if (Array.isArray(restoredState.textLayers) && restoredState.textLayers.length > 0) {
-            await ensureBundledFontsLoaded(restoredState.textLayers);
-            drawTextLayersOnFramedCanvas(outCanvas, outCtx, tw, th, restoredState, true);
+            try {
+              const [{ ensureBundledFontsLoaded }, { drawTextLayersOnFramedCanvas }] =
+                await Promise.all([import('./textFonts'), import('./textRenderer')]);
+              await ensureBundledFontsLoaded(restoredState.textLayers);
+              drawTextLayersOnFramedCanvas(outCanvas, outCtx, tw, th, restoredState, true);
+            } catch (textErr) {
+              console.warn('Skipped optional text overlay during backup restore:', textErr);
+            }
           }
           thumbnailBlob = await createThumbnailBlob(outCanvas, libraryThumbSize);
         }

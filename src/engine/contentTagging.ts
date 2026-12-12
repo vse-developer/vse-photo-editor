@@ -1,6 +1,7 @@
 import type { ImageClassifier } from '@mediapipe/tasks-vision';
 import type { PhotoRecord, PhotoTagItem } from '../types/editor';
 import { AI_MODEL_CACHE_NAME } from './aiMasking';
+import { runSyncWithQuietTfliteLogs, runWithQuietTfliteLogs } from './mediapipeQuiet';
 
 export const CONTENT_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/image_classifier/efficientnet_lite0/float32/latest/efficientnet_lite0.tflite';
@@ -641,7 +642,9 @@ async function getWasmFileset(): Promise<unknown> {
   if (!wasmFilesetPromise) {
     wasmFilesetPromise = (async () => {
       const vision = await getVisionModule();
-      return vision.FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_BASE);
+      return runWithQuietTfliteLogs(() =>
+        vision.FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_BASE)
+      );
     })().catch((err) => {
       wasmFilesetPromise = null;
       throw err;
@@ -787,14 +790,16 @@ async function getOrCreateImageClassifier(
       firstTimeDownload: firstTime,
     });
 
-    const classifier = await vision.ImageClassifier.createFromOptions(fileset as never, {
-      baseOptions: {
-        modelAssetBuffer: modelBuffer,
-      },
-      maxResults: 12,
-      scoreThreshold: 0.06,
-      runningMode: 'IMAGE',
-    });
+    const classifier = await runWithQuietTfliteLogs(() =>
+      vision.ImageClassifier.createFromOptions(fileset as never, {
+        baseOptions: {
+          modelAssetBuffer: modelBuffer,
+        },
+        maxResults: 12,
+        scoreThreshold: 0.06,
+        runningMode: 'IMAGE',
+      })
+    );
 
     onProgress?.({
       phase: 'initializing',
@@ -902,7 +907,7 @@ export async function analyzeCanvasForContentTags(
   if (options?.useAiModel !== false) {
     try {
       const classifier = await getOrCreateImageClassifier(options?.onModelProgress);
-      const result = classifier.classify(canvas);
+      const result = runSyncWithQuietTfliteLogs(() => classifier.classify(canvas));
       const categories = result.classifications?.[0]?.categories || [];
       semanticTags = mapClassifierLabelsToSemanticTags(categories);
       modelUsed = true;

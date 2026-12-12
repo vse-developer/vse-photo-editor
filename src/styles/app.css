@@ -221,12 +221,20 @@ body {
 }
 
 .btn-hero {
+  position: relative;
+  z-index: 2;
   min-height: 52px;
   padding: 0 26px;
   font-size: 1rem;
   background: linear-gradient(135deg, #f5a623 0%, #e08d0e 100%);
   color: #14213d;
   box-shadow: 0 8px 24px rgba(245, 166, 35, 0.28);
+}
+
+#library-import-btn,
+#library-empty-import-btn {
+  position: relative;
+  z-index: 2;
 }
 
 .btn-ghost {
@@ -950,6 +958,141 @@ body {
   background-color: rgba(56, 17, 22, 0.97);
   border-color: rgba(239, 68, 68, 0.78);
   color: #fee2e2;
+}
+
+/* Keep the hidden file picker off-screen rather than display:none so Android/iOS browsers reliably trigger .click() and change events */
+.file-input-visually-hidden {
+  position: fixed;
+  left: -9999px;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0.001;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* Visible on-screen alert banner for import errors & session-only storage warnings */
+.import-status-banner {
+  width: 100%;
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background-color: rgba(52, 18, 22, 0.94);
+  border: 1px solid rgba(255, 107, 91, 0.65);
+  color: #f7f5f0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.import-status-banner.is-warning {
+  background-color: rgba(45, 32, 12, 0.94);
+  border-color: rgba(245, 166, 35, 0.68);
+}
+
+.import-status-banner-floating {
+  position: fixed;
+  top: calc(60px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(520px, calc(100vw - 24px));
+  z-index: 195;
+  margin: 0;
+}
+
+.import-status-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.import-status-banner-title {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: #ff6b5b;
+}
+
+.import-status-banner.is-warning .import-status-banner-title {
+  color: #f5a623;
+}
+
+.import-status-dismiss-all {
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(247, 245, 240, 0.22);
+  background: rgba(247, 245, 240, 0.08);
+  color: #f7f5f0;
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.import-status-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.import-status-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(20, 33, 61, 0.58);
+  border: 1px solid rgba(247, 245, 240, 0.1);
+}
+
+.import-status-item-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.import-status-file {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #f7f5f0;
+}
+
+.import-status-size {
+  font-weight: 500;
+  color: rgba(247, 245, 240, 0.72);
+  margin-left: 6px;
+  font-size: 0.76rem;
+}
+
+.import-status-reason {
+  font-size: 0.78rem;
+  line-height: 1.35;
+  color: rgba(247, 245, 240, 0.9);
+}
+
+.import-status-item-close {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(247, 245, 240, 0.75);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
 }
 
 .is-hidden {
@@ -6941,7 +7084,7 @@ body {
   position: fixed;
   inset: 0;
   z-index: 220;
-  pointer-events: auto;
+  pointer-events: none;
   overflow: hidden;
 }
 
@@ -6949,6 +7092,7 @@ body {
   position: fixed;
   inset: 0;
   z-index: 220;
+  pointer-events: none;
   background: radial-gradient(circle at 50% 45%, rgba(20, 33, 61, 0.82), rgba(7, 11, 20, 0.9));
   backdrop-filter: blur(2px);
 }
@@ -6974,6 +7118,7 @@ body {
 .tutorial-card {
   position: fixed;
   z-index: 225;
+  pointer-events: auto;
   box-sizing: border-box;
   max-width: calc(100vw - 24px);
   max-height: calc(100dvh - 24px);

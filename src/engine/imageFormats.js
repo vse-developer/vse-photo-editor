@@ -30,6 +30,8 @@
     jpeg: 'image/jpeg',
     png: 'image/png',
     webp: 'image/webp',
+    gif: 'image/gif',
+    bmp: 'image/bmp',
     avif: 'image/avif',
     heic: 'image/heic',
     tiff: 'image/tiff',
@@ -48,6 +50,8 @@
     jpeg: 'jpg',
     png: 'png',
     webp: 'webp',
+    gif: 'gif',
+    bmp: 'bmp',
     avif: 'avif',
     heic: 'heic',
     tiff: 'tif',
@@ -67,6 +71,8 @@
     jpeg: 'JPEG',
     png: 'PNG',
     webp: 'WebP',
+    gif: 'GIF',
+    bmp: 'BMP',
     avif: 'AVIF',
     heic: 'HEIC',
     tiff: 'TIFF',
@@ -100,6 +106,8 @@
     if (f === 'jpg' || f === 'jpeg' || f === 'image/jpeg') return 'jpeg';
     if (f === 'png' || f === 'image/png') return 'png';
     if (f === 'webp' || f === 'image/webp') return 'webp';
+    if (f === 'gif' || f === 'image/gif') return 'gif';
+    if (f === 'bmp' || f === 'image/bmp' || f === 'image/x-ms-bmp') return 'bmp';
     if (f === 'avif' || f === 'image/avif') return 'avif';
     if (f === 'heic' || f === 'heif' || f === 'image/heic' || f === 'image/heif') return 'heic';
     if (f === 'tif' || f === 'tiff' || f === 'image/tiff') return 'tiff';
@@ -235,6 +243,16 @@
         readAscii(bytes, 8, 4) === 'WEBP'
       ) {
         return 'webp';
+      }
+
+      // GIF: "GIF8"
+      if (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+        return 'gif';
+      }
+
+      // BMP: "BM"
+      if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) {
+        return 'bmp';
       }
 
       // Fujifilm RAF: "FUJIFILMCCD-RAW"
@@ -1707,7 +1725,7 @@
     const detected = normalizeFormatName(hint && hint.format) ||
       (await detectFormatFromBlob(blob, hint && hint.fileName));
 
-    const NATIVE_BROWSER_FORMATS = new Set(['jpeg', 'png', 'webp', 'avif', 'gif']);
+    const NATIVE_BROWSER_FORMATS = new Set(['jpeg', 'png', 'webp', 'avif', 'gif', 'bmp']);
 
     // Normal browser formats (JPEG, PNG, WebP, AVIF, GIF) ALWAYS decode natively via
     // createImageBitmap(..., { imageOrientation: 'from-image' }) — never via custom decoders.

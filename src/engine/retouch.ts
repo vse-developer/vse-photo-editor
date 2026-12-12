@@ -9,6 +9,7 @@ import {
   sanitizeRetouchState,
 } from './editState';
 import { AI_MODEL_CACHE_NAME } from './aiMasking';
+import { runSyncWithQuietTfliteLogs, runWithQuietTfliteLogs } from './mediapipeQuiet';
 import { spotUtils } from './index';
 import type { RetouchSliders, RetouchState, SpotItem } from '../types/editor';
 
@@ -158,7 +159,9 @@ async function getWasmFileset(): Promise<unknown> {
   if (!visionWasmFilesetPromise) {
     visionWasmFilesetPromise = (async () => {
       const vision = await getVisionModule();
-      return vision.FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_BASE);
+      return runWithQuietTfliteLogs(() =>
+        vision.FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_BASE)
+      );
     })().catch((err) => {
       visionWasmFilesetPromise = null;
       throw err;
@@ -319,21 +322,23 @@ async function getFaceLandmarker(
     });
 
     const createWithDelegate = async (delegate: 'GPU' | 'CPU') =>
-      vision.FaceLandmarker.createFromOptions(
-        fileset as Parameters<typeof vision.FaceLandmarker.createFromOptions>[0],
-        {
-          baseOptions: {
-            modelAssetBuffer: new Uint8Array(modelBuffer),
-            delegate,
-          },
-          runningMode: 'IMAGE',
-          numFaces: 10,
-          minFaceDetectionConfidence: 0.4,
-          minFacePresenceConfidence: 0.4,
-          minTrackingConfidence: 0.4,
-          outputFaceBlendshapes: false,
-          outputFacialTransformationMatrixes: false,
-        }
+      runWithQuietTfliteLogs(() =>
+        vision.FaceLandmarker.createFromOptions(
+          fileset as Parameters<typeof vision.FaceLandmarker.createFromOptions>[0],
+          {
+            baseOptions: {
+              modelAssetBuffer: new Uint8Array(modelBuffer),
+              delegate,
+            },
+            runningMode: 'IMAGE',
+            numFaces: 10,
+            minFaceDetectionConfidence: 0.4,
+            minFacePresenceConfidence: 0.4,
+            minTrackingConfidence: 0.4,
+            outputFaceBlendshapes: false,
+            outputFacialTransformationMatrixes: false,
+          }
+        )
       );
 
     try {
@@ -480,7 +485,7 @@ export async function detectFacesOnSource(options: {
       firstTimeDownload: false,
     });
 
-    const result = landmarker.detect(detCanvas);
+    const result = runSyncWithQuietTfliteLogs(() => landmarker.detect(detCanvas));
     const rawList = Array.isArray(result?.faceLandmarks) ? result.faceLandmarks : [];
 
     // Sort left-to-right deterministically so Face 1, Face 2 stay consistent in preview & export

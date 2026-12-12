@@ -4,7 +4,6 @@ import { AlbumsSection } from './AlbumsSection';
 import { LibraryOrgToolbar, type LibraryScanStateUi } from './LibraryOrgToolbar';
 import { LibraryGrid } from './LibraryGrid';
 import { LibraryBatchBar } from './LibraryBatchBar';
-import { preloadGisScript } from '../../engine/googleAuth';
 import type { ContentTagModelProgress, LibraryTagCount } from '../../engine/contentTagging';
 import type {
   AlbumRecord,
@@ -14,6 +13,20 @@ import type {
   LibrarySortBy,
   PhotoRecord,
 } from '../../types/editor';
+
+export interface ImportNoticeItem {
+  id: string;
+  fileName: string;
+  fileSizeLabel: string;
+  reason: string;
+  variant: 'error' | 'warning';
+}
+
+function lazyPreloadGisScript(): void {
+  void import('../../engine/googleAuth')
+    .then((mod) => mod.preloadGisScript())
+    .catch(() => undefined);
+}
 
 interface LibraryViewProps {
   visible: boolean;
@@ -74,6 +87,9 @@ interface LibraryViewProps {
   onPauseResumeScan: () => void;
   onCancelScan: () => void;
   onDismissTagError: () => void;
+  importNotices: ImportNoticeItem[];
+  onDismissImportNotice: (id: string) => void;
+  onDismissAllImportNotices: () => void;
 }
 
 export const LibraryView: React.FC<LibraryViewProps> = ({
@@ -135,6 +151,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onPauseResumeScan,
   onCancelScan,
   onDismissTagError,
+  importNotices,
+  onDismissImportNotice,
+  onDismissAllImportNotices,
 }) => {
   const hasFiltersOrSearch = Boolean(
     searchQuery.trim() ||
@@ -225,7 +244,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               id="library-cloud-reconnect-btn"
               className="btn btn-secondary btn-compact cloud-reconnect-chip"
               title="Reconnect Google Drive sync"
-              onPointerDown={() => preloadGisScript()}
+              onPointerDown={() => lazyPreloadGisScript()}
               onClick={onCloudReconnect}
             >
               Reconnect
@@ -302,6 +321,58 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           onBackupClick={onOpenSettings}
           onDismiss={onDismissBackupReminder}
         />
+
+        {importNotices.length > 0 && (
+          <div
+            id="import-status-banner"
+            className={
+              importNotices.some((n) => n.variant === 'error')
+                ? 'import-status-banner'
+                : 'import-status-banner is-warning'
+            }
+            role="alert"
+            aria-live="assertive"
+          >
+            <div className="import-status-banner-head">
+              <span className="import-status-banner-title">
+                {importNotices.some((n) => n.variant === 'error')
+                  ? 'Photo Import Problem'
+                  : 'Storage Notice (Kept Open in Session)'}
+              </span>
+              <button
+                type="button"
+                id="import-status-dismiss-all"
+                className="import-status-dismiss-all"
+                onClick={onDismissAllImportNotices}
+              >
+                Dismiss
+              </button>
+            </div>
+            <ul className="import-status-list">
+              {importNotices.map((notice) => (
+                <li key={notice.id} className="import-status-item">
+                  <div className="import-status-item-copy">
+                    <span className="import-status-file">
+                      {notice.fileName}
+                      {notice.fileSizeLabel && (
+                        <span className="import-status-size">({notice.fileSizeLabel})</span>
+                      )}
+                    </span>
+                    <span className="import-status-reason">{notice.reason}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="import-status-item-close"
+                    aria-label={`Dismiss notice for ${notice.fileName}`}
+                    onClick={() => onDismissImportNotice(notice.id)}
+                  >
+                    ×
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         {cloudOnlyCount > 0 && (
           <div className="library-cloud-restore-bar" role="status">

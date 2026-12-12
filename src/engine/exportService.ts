@@ -12,8 +12,6 @@ import {
   MAX_SAFE_PSD_PIXELS,
   PSD_SAFE_MAX_EDGE,
 } from './editState';
-import { ensureBundledFontsLoaded } from './textFonts';
-import { drawTextLayersOnFramedCanvas } from './textRenderer';
 import { processLensBlurIfEnabled } from './lensBlur';
 import { ensureRetouchReadyForExport, processRetouchIfEnabled } from './retouch';
 import type { EditState, ExportFormat, PhotoRecord } from '../types/editor';
@@ -271,8 +269,14 @@ export async function renderRecordToExportBlob(options: {
       // Draw text layers AFTER all pixel adjustments, crop, and rotation/straighten
       // so exposure/color/detail sliders never alter text colors and typography scales to export size.
       if (Array.isArray(editState.textLayers) && editState.textLayers.length > 0) {
-        await ensureBundledFontsLoaded(editState.textLayers);
-        drawTextLayersOnFramedCanvas(exportCanvas, exportCtx, engineW, engineH, editState, true);
+        try {
+          const [{ ensureBundledFontsLoaded }, { drawTextLayersOnFramedCanvas }] =
+            await Promise.all([import('./textFonts'), import('./textRenderer')]);
+          await ensureBundledFontsLoaded(editState.textLayers);
+          drawTextLayersOnFramedCanvas(exportCanvas, exportCtx, engineW, engineH, editState, true);
+        } catch (textErr) {
+          console.warn('Skipped optional text overlay during export:', textErr);
+        }
       }
 
       let blob: Blob;
